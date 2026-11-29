@@ -14,6 +14,7 @@ on:
       - '**/package.xml'
       - '**/CMakeLists.txt'
       - '**.xml'
+      - '**.cmake'
 
 concurrency:
   # PR runs share a group per PR, so a new push cancels the superseded run.

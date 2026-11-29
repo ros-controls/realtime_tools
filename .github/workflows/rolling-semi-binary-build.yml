@@ -19,6 +19,7 @@ on:
       - 'realtime_tools.rolling.repos'
       - 'realtime_tools.lyrical.repos'
       - '**.xml'
+      - '**.cmake'
   push: *event
   schedule:
     # Run every morning to detect flakiness and broken dependencies

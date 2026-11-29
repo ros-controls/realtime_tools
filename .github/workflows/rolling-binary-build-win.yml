@@ -17,6 +17,7 @@ on:
       - '**/package.xml'
       - '**/CMakeLists.txt'
       - '**.xml'
+      - '**.cmake'
   push: *event
 
 concurrency:

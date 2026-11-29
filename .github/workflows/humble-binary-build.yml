@@ -18,6 +18,7 @@ on:
       - '**/CMakeLists.txt'
       - 'ros_controls.humble.repos'
       - '**.xml'
+      - '**.cmake'
   push: *event
   schedule:
     # Run every morning to detect flakiness and broken dependencies

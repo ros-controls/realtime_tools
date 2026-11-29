@@ -20,6 +20,7 @@ on:
       - 'realtime_tools.rolling.repos'
       - 'realtime_tools.lyrical.repos'
       - '**.xml'
+      - '**.cmake'
 
 concurrency:
   # PR runs share a group per PR, so a new push cancels the superseded run.

@@ -15,6 +15,7 @@ on:
       - '**/CMakeLists.txt'
       - 'realtime_tools.jazzy.repos'
       - '**.xml'
+      - '**.cmake'
   push: *event
 
 concurrency:

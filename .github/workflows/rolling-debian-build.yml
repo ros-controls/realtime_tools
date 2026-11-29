@@ -16,6 +16,7 @@ on:
       - 'realtime_tools.rolling.repos'
       - 'realtime_tools.lyrical.repos'
       - '**.xml'
+      - '**.cmake'
   push: *event
 
 concurrency:
