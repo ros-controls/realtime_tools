@@ -9,6 +9,7 @@ on:
       - doc/**
       - rosdoc2.yaml
       - package.xml
+      - .github/workflows/jazzy-rosdoc2.yml
 
 concurrency:
   # cancel previous runs of the same workflow, except for pushes on given branches
