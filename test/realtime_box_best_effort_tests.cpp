@@ -31,7 +31,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <initializer_list>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 
 // Priority mutexes are not available on Windows platforms
 #ifndef _WIN32
