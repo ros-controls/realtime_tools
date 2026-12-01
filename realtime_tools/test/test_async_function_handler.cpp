@@ -456,27 +456,37 @@ TEST_F(AsyncFunctionHandlerTest, trigger_for_several_cycles_in_detached_scheduli
   ASSERT_FALSE(async_class.get_handler().is_running());
   ASSERT_FALSE(async_class.get_handler().is_stopped());
   async_class.get_handler().start_thread();
-  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+  // The worker pins itself to core 0 before its loop starts, which took >40 ms on a busy CI runner,
+  // so measure the rate from the first execution instead of from start_thread()
+  const auto wait_start = std::chrono::steady_clock::now();
+  while (async_class.get_counter() == 0) {
+    ASSERT_LT(std::chrono::steady_clock::now() - wait_start, std::chrono::seconds(5))
+      << "The DETACHED loop should start without a trigger";
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  const auto loop_start = std::chrono::steady_clock::now();
+  const int counter_at_loop_start = async_class.get_counter();
 
   EXPECT_EQ(async_class.get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
 
   const int total_cycles = 3;
   for (int i = 1; i <= total_cycles; i++) {
-    std::this_thread::sleep_for(std::chrono::seconds(1));
+    std::this_thread::sleep_until(loop_start + std::chrono::seconds(i));
     const auto trigger_status = async_class.trigger();
     ASSERT_TRUE(trigger_status.first)
       << "Trigger should be successful in DETACHED scheduling policy";
     ASSERT_EQ(realtime_tools::return_type::OK, trigger_status.second);
     // CI runners lack RT scheduling and report overruns (~2 missed cycles each), so allow 3% drift
     ASSERT_NEAR(
-      async_class.get_counter(), i * static_cast<int>(params.exec_rate),
+      async_class.get_counter() - counter_at_loop_start, i * static_cast<int>(params.exec_rate),
       0.03 * i * params.exec_rate)
       << "Counter should be close to the number of cycles triggered in DETACHED scheduling policy";
   }
   // Make sure that the failed triggers are less than 3% (see tolerance above)
   const auto missed_triggers = std::abs(
     static_cast<int>(total_cycles * params.exec_rate) -
-    static_cast<int>(async_class.get_counter()));
+    static_cast<int>(async_class.get_counter() - counter_at_loop_start));
   ASSERT_LT(missed_triggers, static_cast<int>(0.03 * total_cycles * params.exec_rate))
     << "The missed triggers cannot be more than 3%!";
 
