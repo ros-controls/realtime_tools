@@ -30,7 +30,13 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include <mutex>
+
+// Priority mutexes are not available on Windows platforms
+#ifndef _WIN32
 #include <realtime_tools/mutex.hpp>
+#endif
 #include <realtime_tools/realtime_box_best_effort.hpp>
 
 struct DefaultConstructable
@@ -61,8 +67,13 @@ class TypedRealtimeBoxBestEffort : public testing::Test
 {
 };
 
+// Priority mutexes are not available on Windows platforms
+#ifdef _WIN32
+using TestTypes = ::testing::Types<std::mutex>;
+#else
 using TestTypes = ::testing::Types<
   std::mutex, realtime_tools::prio_inherit_mutex, realtime_tools::prio_inherit_recursive_mutex>;
+#endif
 
 TYPED_TEST_SUITE(TypedRealtimeBoxBestEffort, TestTypes);
 
