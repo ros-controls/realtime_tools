@@ -48,7 +48,7 @@ target_include_directories(realtime_tools PUBLIC
   $<INSTALL_INTERFACE:include/realtime_tools>
 )
 ament_target_dependencies(realtime_tools PUBLIC ${THIS_PACKAGE_INCLUDE_DEPENDS})
-if(UNIX)
+if(UNIX AND NOT APPLE)
   target_link_libraries(realtime_tools PUBLIC cap)
 endif()
 
@@ -62,7 +62,7 @@ target_include_directories(thread_priority PUBLIC
   $<INSTALL_INTERFACE:include/realtime_tools>
 )
 ament_target_dependencies(thread_priority PUBLIC ${THIS_PACKAGE_INCLUDE_DEPENDS})
-if(UNIX)
+if(UNIX AND NOT APPLE)
   target_link_libraries(thread_priority PUBLIC cap)
 endif()
 
@@ -86,12 +86,10 @@ if(BUILD_TESTING)
   target_link_libraries(realtime_buffer_tests realtime_tools)
 
   ament_add_gmock(lock_free_queue_tests test/lock_free_queue_tests.cpp)
-  if(WIN32)
-    # atomic is not found on Windows, but also not needed
-    target_link_libraries(lock_free_queue_tests realtime_tools Boost::boost)
-  else()
+  target_link_libraries(lock_free_queue_tests realtime_tools Boost::boost)
+  if(UNIX AND NOT APPLE)
     # without adding atomic, clang throws a linker error
-    target_link_libraries(lock_free_queue_tests realtime_tools atomic Boost::boost)
+    target_link_libraries(lock_free_queue_tests atomic)
   endif()
 
   ament_add_gmock(realtime_clock_tests test/realtime_clock_tests.cpp)
