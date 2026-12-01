@@ -186,9 +186,6 @@ TEST_F(AsyncFunctionHandlerTest, trigger_for_several_cycles)
   int missed_triggers = 0;
   const int total_cycles = 1e5;
   for (int i = 1; i < total_cycles; i++) {
-    // trigger() only try_locks so the caller never blocks; right after a cycle ends the worker may
-    // still hold the mutex until it waits again (longer on a loaded runner), so retry like the next
-    // controller manager cycle would instead of bounding the load-dependent miss rate
     auto trigger_status = async_class.trigger();
     const auto retry_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (!trigger_status.first && std::chrono::steady_clock::now() < retry_deadline) {
@@ -474,9 +471,6 @@ TEST_F(AsyncFunctionHandlerTest, trigger_for_several_cycles_in_detached_scheduli
 
   EXPECT_EQ(async_class.get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
 
-  // The loop never runs faster than exec_rate (+2: a late slot from before the window and the
-  // partial slot at its end), but it skips the slots it overran, which happens on CI runners
-  // without RT scheduling, so only require half of the cycles to catch a stalled loop
   const auto expect_detached_rate = [&](
                                       int executions, std::chrono::steady_clock::time_point since) {
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - since;
