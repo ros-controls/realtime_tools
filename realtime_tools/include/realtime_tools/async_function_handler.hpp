@@ -323,20 +323,20 @@ public:
   {
     params.validate();
     const auto isolated_cores = realtime_tools::get_isolated_cpus();
+    AsyncFunctionHandlerParams new_params = params;
+    if (new_params.cpu_affinity_cores.empty()) {
+      new_params.cpu_affinity_cores = isolated_cores;
+    }
     const auto cpu_check = realtime_tools::check_realtime_cpu_affinity(
-      params.cpu_affinity_cores.empty() ? isolated_cores : params.cpu_affinity_cores,
-      isolated_cores, params.allow_non_realtime_cores);
+      new_params.cpu_affinity_cores, isolated_cores, new_params.allow_non_realtime_cores);
     if (!cpu_check.first) {
       throw std::runtime_error("AsyncFunctionHandler: " + cpu_check.second);
     }
     RCLCPP_WARN_EXPRESSION(
-      params.logger, !cpu_check.second.empty(), "%s", cpu_check.second.c_str());
-    init(callback, params.trigger_predicate, params.thread_priority);
-    params_ = params;
-    if (params_.cpu_affinity_cores.empty()) {
-      params_.cpu_affinity_cores = isolated_cores;
-    }
-    pause_thread_ = params.wait_until_initial_trigger;
+      new_params.logger, !cpu_check.second.empty(), "%s", cpu_check.second.c_str());
+    init(callback, new_params.trigger_predicate, new_params.thread_priority);
+    params_ = new_params;
+    pause_thread_ = params_.wait_until_initial_trigger;
   }
 
   /// Triggers the async callback method cycle
