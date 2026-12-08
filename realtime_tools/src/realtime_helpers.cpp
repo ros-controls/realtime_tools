@@ -107,6 +107,7 @@ bool lock_memory(std::string & message)
 
 bool configure_sched_rr(int priority)
 {
+<<<<<<< HEAD
 #ifdef _WIN32
   (void)priority;
   std::cerr << "SCHED_RR is not supported on Windows." << std::endl;
@@ -132,6 +133,8 @@ bool configure_sched_rr(int priority)
 
 std::pair<bool, std::string> lock_memory()
 {
+=======
+>>>>>>> d6b4113 (Fix macOS compatibility issues in realtime_tools package (#370))
 #if defined(_WIN32) || defined(__APPLE__)
   return {false, "Memory locking is not supported on Windows or macOS."};
 #else

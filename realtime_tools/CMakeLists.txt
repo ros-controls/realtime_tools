@@ -45,6 +45,7 @@ target_include_directories(realtime_tools PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/realtime_tools>
 )
+<<<<<<< HEAD
 target_link_libraries(realtime_tools PUBLIC
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
@@ -52,6 +53,9 @@ target_link_libraries(realtime_tools PUBLIC
   Threads::Threads
   Boost::boost
   fmt::fmt)
+=======
+target_link_libraries(realtime_tools PUBLIC rclcpp::rclcpp rclcpp_action::rclcpp_action rcpputils::rcpputils Threads::Threads Boost::boost)
+>>>>>>> d6b4113 (Fix macOS compatibility issues in realtime_tools package (#370))
 if(UNIX AND NOT APPLE)
   target_link_libraries(realtime_tools PUBLIC cap)
 endif()
