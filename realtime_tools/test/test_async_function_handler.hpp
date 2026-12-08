@@ -15,6 +15,7 @@
 #ifndef TEST_ASYNC_FUNCTION_HANDLER_HPP_
 #define TEST_ASYNC_FUNCTION_HANDLER_HPP_
 
+#include <atomic>
 #include <utility>
 
 #include "lifecycle_msgs/msg/state.hpp"
@@ -58,7 +59,7 @@ public:
 
 private:
   rclcpp_lifecycle::State state_;
-  int counter_;
+  std::atomic<int> counter_;
   return_type return_state_;
   realtime_tools::AsyncFunctionHandler<return_type> handler_;
 };
