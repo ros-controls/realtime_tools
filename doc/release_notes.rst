@@ -16,3 +16,7 @@ LockFreeQueue
 RealtimeTripleBuffer
 *******************************
 * Added ``RealtimeTripleBuffer``, a lock-free (wait-free where the atomic exchange is a single instruction) single-producer single-consumer channel that always holds the latest value, e.g. to pass the latest sensor sample from a driver thread to the control loop (`#616 <https://github.com/ros-controls/realtime_tools/pull/616>`__).
+
+RealtimeLogger
+*******************************
+* Added ``RealtimeLogger``, a realtime-safe logger that forwards to an ``rclcpp::Logger`` from a background thread. It comes with ``RT_LOG_*`` macros that mirror the ``RCLCPP_*`` ones, including the ``_ONCE``, ``_SKIPFIRST``, ``_EXPRESSION``, ``_FUNCTION``, ``_THROTTLE`` and ``_SKIPFIRST_THROTTLE`` variants (`#639 <https://github.com/ros-controls/realtime_tools/pull/639>`__).
