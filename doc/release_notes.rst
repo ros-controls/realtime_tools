@@ -13,6 +13,10 @@ LockFreeQueue
 *******************************
 * Added ``LockFreePooledSPSCQueue`` for large or move-only types, backed by a preallocated pool (`#606 <https://github.com/ros-controls/realtime_tools/pull/606>`__, `#615 <https://github.com/ros-controls/realtime_tools/pull/615>`__).
 
+RealtimeTripleBuffer
+*******************************
+* Added ``RealtimeTripleBuffer``, a lock-free (wait-free where the atomic exchange is a single instruction) single-producer single-consumer channel that always holds the latest value, e.g. to pass the latest sensor sample from a driver thread to the control loop (`#616 <https://github.com/ros-controls/realtime_tools/pull/616>`__).
+
 Realtime helpers
 *******************************
 * Added ``check_realtime_environment()``, which reports the realtime kernel, RT priority and memlock limits/capabilities, CPU governor and isolated CPUs with hints on how to fix each issue, and ``parse_cpu_list()`` to parse Linux sysfs CPU lists such as ``0,2-3`` (`#617 <https://github.com/ros-controls/realtime_tools/pull/617>`__).
