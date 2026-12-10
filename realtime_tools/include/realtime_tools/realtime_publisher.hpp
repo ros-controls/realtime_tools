@@ -39,18 +39,108 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
+
+#if defined(__has_include)
+#if __has_include(<semaphore>)
+#include <semaphore>
+#endif
+#endif
+
+#if !(defined(__cpp_lib_semaphore) && __cpp_lib_semaphore >= 201907L)
+#if defined(__unix__) && !defined(__APPLE__)
+#include <semaphore.h>
+#include <cerrno>
+#else
+#include <condition_variable>
+#endif
+#endif
 
 #include "rclcpp/create_publisher.hpp"
 #include "rclcpp/publisher.hpp"
+#include "realtime_tools/lock_free_pooled_queue.hpp"
 
 namespace realtime_tools
 {
+namespace detail
+{
+#if defined(__cpp_lib_semaphore) && __cpp_lib_semaphore >= 201907L
+using WakeSemaphore = std::binary_semaphore;
+#elif defined(__unix__) && !defined(__APPLE__)
+class WakeSemaphore
+{
+public:
+  explicit WakeSemaphore(int initial)
+  {
+    if (sem_init(&sem_, 0, initial > 0 ? 1u : 0u) != 0) {
+      throw std::runtime_error("Failed to initialize POSIX semaphore for RealtimePublisher");
+    }
+  }
+
+  ~WakeSemaphore() { sem_destroy(&sem_); }
+
+  WakeSemaphore(const WakeSemaphore &) = delete;
+  WakeSemaphore & operator=(const WakeSemaphore &) = delete;
+
+  void release() { (void)sem_post(&sem_); }
+
+  void acquire()
+  {
+    while (sem_wait(&sem_) == -1 && errno == EINTR) {
+    }
+  }
+
+private:
+  sem_t sem_{};
+};
+#else
+// Fallback for non-POSIX C++17 builds without <semaphore>. Locking mutex_ on release()
+// only occurs when the consumer thread is idle/sleeping, but is not strictly lock-free.
+class WakeSemaphore
+{
+public:
+  explicit WakeSemaphore(int initial) : signaled_(initial > 0) {}
+
+  void release()
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      signaled_ = true;
+    }
+    cv_.notify_one();
+  }
+
+  void acquire()
+  {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [this]() { return signaled_; });
+    signaled_ = false;
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool signaled_;
+};
+#endif
+}  // namespace detail
+
+/**
+ * \brief Realtime-safe wrapper around rclcpp::Publisher backed by a lock-free pooled queue.
+ *
+ * \note C++20 builds (with \c <semaphore>) and POSIX/Linux C++17 builds use a lock-free binary
+ * semaphore to wake the publishing thread. Do not share a \c RealtimePublisher instance across
+ * translation units compiled with different C++ standards (C++17 vs C++20), as the internal
+ * semaphore representation may differ.
+ */
 template <class MessageT>
 class RealtimePublisher
 {
@@ -67,24 +157,90 @@ public:
   /**
    * \brief Constructor for the realtime publisher that creates the publisher internally
    *
-   * Starts a dedicated thread for message publishing.
-   * The publishing thread runs the publishingLoop() function to handle message
-   * delivery in a non-realtime context.
+   * Starts a dedicated thread for message publishing backed by a fixed-capacity
+   * lock-free pooled queue.
    *
    * \param node the node (or node interface/pointer) to create the publisher for
    * \param topic_name the topic name on which we want to publish
    * \param qos the QoS settings for the publisher
    * \param options the publisher options
+   * \param queue_size capacity of the internal message queue (must be > 0, defaults to 1)
+   * \throws std::invalid_argument if queue_size is 0
    */
   template <typename NodeT>
   explicit RealtimePublisher(
     NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
-    const rclcpp::PublisherOptions & options = rclcpp::PublisherOptions())
+    const rclcpp::PublisherOptions & options = rclcpp::PublisherOptions(),
+    std::size_t queue_size = 1)
+  : msg_queue_(queue_size)
   {
     initialize([&]() {
       return rclcpp::create_publisher<MessageT>(
         std::forward<NodeT>(node), topic_name, qos, options);
     });
+  }
+
+  /**
+   * \brief Constructor for the realtime publisher with an explicit queue size
+   *
+   * \param node the node (or node interface/pointer) to create the publisher for
+   * \param topic_name the topic name on which we want to publish
+   * \param qos the QoS settings for the publisher
+   * \param queue_size capacity of the internal message queue (must be > 0)
+   * \throws std::invalid_argument if queue_size is 0
+   */
+  template <typename NodeT>
+  explicit RealtimePublisher(
+    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos, std::size_t queue_size)
+  : RealtimePublisher(
+      std::forward<NodeT>(node), topic_name, qos, rclcpp::PublisherOptions(), queue_size)
+  {
+  }
+
+  /**
+   * \brief Constructor with preallocated queue slots initialized from initial_msg
+   *
+   * Copies initial_msg into every queue slot up front so dynamically sized fields
+   * (such as std::vector or std::string) are preallocated before the realtime loop starts.
+   *
+   * \param node the node (or node interface/pointer) to create the publisher for
+   * \param topic_name the topic name on which we want to publish
+   * \param qos the QoS settings for the publisher
+   * \param options the publisher options
+   * \param queue_size capacity of the internal message queue (must be > 0)
+   * \param initial_msg prototype message copied into each preallocated queue slot
+   * \throws std::invalid_argument if queue_size is 0
+   */
+  template <typename NodeT>
+  explicit RealtimePublisher(
+    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
+    const rclcpp::PublisherOptions & options, std::size_t queue_size, const MessageT & initial_msg)
+  : msg_queue_(queue_size, initial_msg)
+  {
+    initialize([&]() {
+      return rclcpp::create_publisher<MessageT>(
+        std::forward<NodeT>(node), topic_name, qos, options);
+    });
+  }
+
+  /**
+   * \brief Constructor with explicit queue size and preallocated slots initialized from initial_msg
+   *
+   * \param node the node (or node interface/pointer) to create the publisher for
+   * \param topic_name the topic name on which we want to publish
+   * \param qos the QoS settings for the publisher
+   * \param queue_size capacity of the internal message queue (must be > 0)
+   * \param initial_msg prototype message copied into each preallocated queue slot
+   * \throws std::invalid_argument if queue_size is 0
+   */
+  template <typename NodeT>
+  explicit RealtimePublisher(
+    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos, std::size_t queue_size,
+    const MessageT & initial_msg)
+  : RealtimePublisher(
+      std::forward<NodeT>(node), topic_name, qos, rclcpp::PublisherOptions(), queue_size,
+      initial_msg)
+  {
   }
 
   /**
@@ -95,9 +251,12 @@ public:
    * delivery in a non-realtime context.
    *
    * \param publisher the ROS publisher to wrap
+   * \param queue_size capacity of the internal message queue (must be > 0, defaults to 1)
+   * \throws std::invalid_argument if publisher is null or queue_size is 0
    */
   [[deprecated("Use the constructor that creates the publisher internally instead.")]]
-  explicit RealtimePublisher(PublisherSharedPtr publisher)
+  explicit RealtimePublisher(PublisherSharedPtr publisher, std::size_t queue_size = 1)
+  : msg_queue_(queue_size)
   {
     initialize([&]() { return publisher; });
   }
@@ -107,64 +266,89 @@ public:
   {
     RCLCPP_DEBUG(rclcpp::get_logger("realtime_tools"), "Waiting for publishing thread to stop....");
     stop();
-    while (is_running()) {
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-    RCLCPP_DEBUG(
-      rclcpp::get_logger("realtime_tools"), "Publishing thread stopped, joining thread....");
     if (thread_.joinable()) {
       thread_.join();
     }
+    RCLCPP_DEBUG(rclcpp::get_logger("realtime_tools"), "Publishing thread stopped and joined.");
   }
 
   /**
    * \brief Stop the realtime publisher
    *
    * Signals the publishing thread to exit by setting keep_running_ to false
-   * and notifying the condition variable. This allows the publishing loop
-   * to break out of its wait state and exit cleanly.
+   * and waking it if idle. Any messages still queued when stop() is called are
+   * not published.
    */
   void stop()
   {
-    {
-      std::unique_lock<std::mutex> lock(msg_mutex_);
-      keep_running_ = false;
+    keep_running_.store(false, std::memory_order_seq_cst);
+    if (consumer_sleeping_.exchange(false, std::memory_order_seq_cst)) {
+      wake_sem_.release();
     }
-    updated_cond_.notify_one();  // So the publishing loop can exit
   }
 
   /**
-   * \brief Check if the realtime publisher is in a state to publish messages
-   * \return true if the publisher is in a state to publish messages
-  */
+   * \brief Get the configured capacity of the internal message queue.
+   * \return Maximum number of messages that can be buffered concurrently.
+   */
+  std::size_t queue_capacity() const { return msg_queue_.capacity(); }
+
+  /**
+   * \brief Check if the realtime publisher can accept a message right now
+   * \return true if the publishing thread is active and at least one queue slot is free
+   */
   bool can_publish() const
   {
-    std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
-    return can_publish(lock);
+    return is_running() && keep_running_.load(std::memory_order_acquire) &&
+           !producer_busy_.load(std::memory_order_acquire) && msg_queue_.write_available() > 0;
   }
 
   /**
-   * \brief Try to publish the given message
+   * \brief Try to enqueue a message for publishing without blocking
    *
-   * This method attempts to publish the given message if the publisher is in a state to do so.
-   * It uses a try_lock to avoid blocking if the mutex is already held by another thread.
+   * Copies \p msg into a preallocated slot in the internal queue and wakes the
+   * publishing thread if idle. Returns false immediately if the publisher is
+   * stopped, the queue is full, or another producer call is in progress.
    *
    * \param [in] msg The message to publish
-   * \return true if the message was successfully published, false otherwise
+   * \return true if the message was enqueued, false otherwise
    */
   bool try_publish(const MessageT & msg)
   {
-    std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
-    if (can_publish(lock)) {
-      {
-        std::unique_lock<std::mutex> scoped_lock(std::move(lock));
-        msg_ = msg;
-        turn_.store(State::NON_REALTIME, std::memory_order_release);
-      }
-      updated_cond_.notify_one();  // Notify the publishing thread
-      return true;
+    return try_publish([&msg](MessageT & slot) { slot = msg; });
+  }
+
+  /**
+   * \brief Try to fill a preallocated queue slot in place and enqueue it without blocking
+   *
+   * Avoids copying \p MessageT on the realtime thread. When slots are preallocated
+   * (e.g. via the initial_msg constructor), \p fill can write directly into existing
+   * buffers without heap allocation.
+   *
+   * \param [in] fill Callable invoked as fill(MessageT &) when a free slot is available.
+   *                  It must not throw, otherwise the slot would be lost from the pool.
+   * \return true if a slot was filled and enqueued, false otherwise
+   */
+  template <typename Fill, std::enable_if_t<std::is_invocable_v<Fill, MessageT &>, int> = 0>
+  bool try_publish(Fill && fill)
+  {
+    if (!is_running() || !keep_running_.load(std::memory_order_acquire)) {
+      return false;
     }
-    return false;
+    if (producer_busy_.exchange(true, std::memory_order_acquire)) {
+      return false;
+    }
+    struct ProducerGuard
+    {
+      std::atomic<bool> & flag;
+      ~ProducerGuard() { flag.store(false, std::memory_order_release); }
+    } guard{producer_busy_};
+
+    if (!msg_queue_.produce(std::forward<Fill>(fill))) {
+      return false;
+    }
+    notify_consumer();
+    return true;
   }
 
   /**
@@ -182,98 +366,119 @@ public:
   const std::thread & get_thread() const { return thread_; }
 
   /**
-   * \brief Get the mutex protecting the stored message.
+   * \brief Get the legacy mutex kept only for source compatibility.
+   *
+   * \warning RealtimePublisher now uses a lock-free queue and does not lock this mutex internally.
+   * Locking it provides no synchronization with try_publish() or the publishing thread.
    */
-  std::mutex & get_mutex() { return msg_mutex_; }
+  [[deprecated(
+    "RealtimePublisher now uses a lock-free queue; locking this mutex no longer synchronizes "
+    "publishing.")]]
+  std::mutex & get_mutex()
+  {
+    return msg_mutex_;
+  }
 
   /**
-   * \brief Get the mutex protecting the stored message.
+   * \brief Get the legacy mutex kept only for source compatibility.
+   *
+   * \warning RealtimePublisher now uses a lock-free queue and does not lock this mutex internally.
+   * Locking it provides no synchronization with try_publish() or the publishing thread.
    */
-  const std::mutex & get_mutex() const { return msg_mutex_; }
+  [[deprecated(
+    "RealtimePublisher now uses a lock-free queue; locking this mutex no longer synchronizes "
+    "publishing.")]]
+  const std::mutex & get_mutex() const
+  {
+    return msg_mutex_;
+  }
 
 private:
   template <typename PublisherCreator>
   void initialize(PublisherCreator && creator)
   {
     publisher_ = creator();
-    is_running_ = false;
-    keep_running_ = true;
-    turn_ = State::LOOP_NOT_STARTED;
+    if (!publisher_) {
+      throw std::invalid_argument("RealtimePublisher requires a non-null publisher");
+    }
+    is_running_.store(false, std::memory_order_relaxed);
+    keep_running_.store(true, std::memory_order_relaxed);
 
     thread_ = std::thread(&RealtimePublisher::publishingLoop, this);
 
-    // Wait for the thread to be ready before proceeding
-    // This is important to ensure that the thread is properly initialized and ready to handle
-    // messages before any other operations are performed on the RealtimePublisher instance.
-    while (!thread_.joinable() ||
-           turn_.load(std::memory_order_acquire) == State::LOOP_NOT_STARTED) {
+    // Wait until the publishing loop has entered its active state before returning.
+    while (!thread_.joinable() || !is_running()) {
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
   }
 
-  /**
-   * \brief Check if the realtime publisher is in a state to publish messages
-   * \param lock A unique_lock that is already acquired on the msg_mutex_
-   * \return true if the publisher is in a state to publish messages
-  */
-  bool can_publish(std::unique_lock<std::mutex> & lock) const
+  void notify_consumer()
   {
-    return turn_.load(std::memory_order_acquire) == State::REALTIME && lock.owns_lock();
+    pending_seq_.fetch_add(1, std::memory_order_seq_cst);
+    if (
+      consumer_sleeping_.load(std::memory_order_seq_cst) &&
+      consumer_sleeping_.exchange(false, std::memory_order_seq_cst)) {
+      wake_sem_.release();
+    }
   }
 
   // non-copyable
   RealtimePublisher(const RealtimePublisher &) = delete;
   RealtimePublisher & operator=(const RealtimePublisher &) = delete;
 
-  bool is_running() const { return is_running_; }
+  bool is_running() const { return is_running_.load(std::memory_order_acquire); }
 
   /**
    * \brief Publishing loop (runs in separate thread)
    *
-   * This is the main loop for the non-realtime publishing thread. It:
-   * 1. Waits for new messages (State::NON_REALTIME)
-   * 2. Copies the message data
-   * 3. Publishes the message through the ROS publisher
-   * 4. Returns to State::REALTIME to allow realtime updates
-   *
-   * The loop continues until keep_running_ is set to false.
+   * Drains queued messages in FIFO order and publishes each slot directly from the
+   * preallocated pool, sleeping when the queue is empty until woken by try_publish()
+   * or stop().
    */
   void publishingLoop()
   {
-    is_running_ = true;
+    is_running_.store(true, std::memory_order_release);
 
-    while (keep_running_) {
-      MessageT outgoing;
+    while (keep_running_.load(std::memory_order_acquire)) {
+      const std::uint64_t seen_seq = pending_seq_.load(std::memory_order_acquire);
 
-      {
-        turn_.store(State::REALTIME, std::memory_order_release);
-        // Locks msg_ and copies it to outgoing
-        std::unique_lock<std::mutex> lock_(msg_mutex_);
-        updated_cond_.wait(lock_, [&] { return turn_ == State::NON_REALTIME || !keep_running_; });
-        outgoing = msg_;
+      while (keep_running_.load(std::memory_order_acquire) &&
+             msg_queue_.consume([&](MessageT & slot) { publisher_->publish(slot); })) {
       }
 
-      // Sends the outgoing message
-      if (keep_running_) {
-        publisher_->publish(outgoing);
+      if (!keep_running_.load(std::memory_order_acquire)) {
+        break;
       }
+
+      consumer_sleeping_.store(true, std::memory_order_seq_cst);
+
+      if (
+        pending_seq_.load(std::memory_order_seq_cst) != seen_seq || !msg_queue_.empty() ||
+        !keep_running_.load(std::memory_order_seq_cst)) {
+        if (!consumer_sleeping_.exchange(false, std::memory_order_seq_cst)) {
+          // A waker already claimed the sleeping state and will release wake_sem_.
+          wake_sem_.acquire();
+        }
+        continue;
+      }
+
+      wake_sem_.acquire();
     }
-    is_running_ = false;
+
+    is_running_.store(false, std::memory_order_release);
   }
 
   PublisherSharedPtr publisher_;
-  std::atomic<bool> is_running_;
-  std::atomic<bool> keep_running_;
+  LockFreePooledSPSCQueue<MessageT> msg_queue_;
+  std::atomic<bool> is_running_{false};
+  std::atomic<bool> keep_running_{false};
+  std::atomic<bool> producer_busy_{false};
+  std::atomic<std::uint64_t> pending_seq_{0};
+  std::atomic<bool> consumer_sleeping_{false};
+  detail::WakeSemaphore wake_sem_{0};
 
+  mutable std::mutex msg_mutex_;
   std::thread thread_;
-
-  MessageT msg_;
-
-  mutable std::mutex msg_mutex_;  // Protects msg_
-  std::condition_variable updated_cond_;
-
-  enum class State : int { REALTIME, NON_REALTIME, LOOP_NOT_STARTED };
-  std::atomic<State> turn_;  // Who's turn is it to use msg_?
 };
 
 template <class MessageT>
