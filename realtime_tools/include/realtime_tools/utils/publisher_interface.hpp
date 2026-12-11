@@ -25,6 +25,7 @@ template <class MessageT>
 class PublisherInterface
 {
 public:
+  virtual ~PublisherInterface() = default;
   virtual void publish(const MessageT & msg) = 0;
 };
 

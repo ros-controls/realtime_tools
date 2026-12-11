@@ -17,10 +17,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <condition_variable>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <vector>
 
 #include <test_msgs/msg/empty.hpp>
@@ -49,18 +51,14 @@ TEST_P(PublishTest, PushAndPublish)
 
   // Synchronization primitives to wait for publish call
   std::mutex mtx;
-  std::condition_variable test_cv;
   std::condition_variable publish_cv;
   int publish_count{0};
 
   EXPECT_CALL(*mock_publisher_ptr, publish(testing::Eq(msg)))
     .Times(testing::Exactly(expected_publish_calls))
     .WillRepeatedly(testing::Invoke([&]() {
-      std::unique_lock<std::mutex> lock(mtx);
+      std::lock_guard<std::mutex> lock(mtx);
       publish_count++;
-      if (publish_count >= expected_publish_calls) {
-        test_cv.notify_one();
-      }
       publish_cv.notify_one();
     }));
 
@@ -69,16 +67,9 @@ TEST_P(PublishTest, PushAndPublish)
 
   for (int i = 0; i < expected_publish_calls; ++i) {
     ASSERT_TRUE(rt_pub.push(msg));
+    // The predicate handles a publish that happens before we start waiting.
     std::unique_lock<std::mutex> lock(mtx);
-    publish_cv.wait(lock);
-  }
-
-  // block until called
-  {
-    std::unique_lock<std::mutex> lock(mtx);
-    test_cv.wait(lock, [&publish_count, expected_publish_calls]() {
-      return publish_count >= expected_publish_calls;
-    });
+    publish_cv.wait(lock, [&publish_count, i]() { return publish_count > i; });
   }
 
   std::cout << "All expected publish calls received: " << publish_count << std::endl;
@@ -159,8 +150,7 @@ TEST(WaitFreeRealtimePublisherTests, Start)
   EXPECT_TRUE(rt_pub.running());
 }
 
-// We don't want to run this test, but we do want this to compile for linux platforms
-#if defined(__linux__)
+// Needs realtime privileges, so it is only compiled.
 TEST(DISABLED_WaitFreeRealtimePublisherTests, RealtimeStart)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
@@ -172,7 +162,56 @@ TEST(DISABLED_WaitFreeRealtimePublisherTests, RealtimeStart)
   // Call once
   rt_pub.start(thread_priority, cpu_affinity);
 }
-#endif
+
+TEST(WaitFreeRealtimePublisherTests, StopDiscardsPendingMessages)
+{
+  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
+  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_)).Times(0);
+  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
+  test_msgs::msg::Empty msg;
+
+  // Not started, so nothing is published and the queue fills up.
+  int accepted = 0;
+  while (rt_pub.push(msg)) {
+    ++accepted;
+  }
+  ASSERT_GT(accepted, 0);
+
+  rt_pub.stop();
+
+  int accepted_after_stop = 0;
+  while (rt_pub.push(msg)) {
+    ++accepted_after_stop;
+  }
+  EXPECT_EQ(accepted_after_stop, accepted);
+}
+
+TEST(WaitFreeRealtimePublisherTests, PublishExceptionDoesNotStopThread)
+{
+  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
+  test_msgs::msg::Empty msg;
+
+  std::mutex mtx;
+  std::condition_variable test_cv;
+  bool published = false;
+
+  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_))
+    .WillOnce(testing::Throw(std::runtime_error("publish failed")))
+    .WillOnce(testing::Invoke([&]() {
+      std::lock_guard<std::mutex> lock(mtx);
+      published = true;
+      test_cv.notify_one();
+    }));
+
+  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
+  rt_pub.start();
+  ASSERT_TRUE(rt_pub.push(msg));
+  ASSERT_TRUE(rt_pub.push(msg));
+
+  std::unique_lock<std::mutex> lock(mtx);
+  EXPECT_TRUE(
+    test_cv.wait_for(lock, std::chrono::seconds(5), [&published]() { return published; }));
+}
 
 TEST(WaitFreeRealtimePublisherTests, Stop)
 {

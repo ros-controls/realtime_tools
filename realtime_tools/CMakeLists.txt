@@ -21,7 +21,6 @@ set(THIS_PACKAGE_INCLUDE_DEPENDS
   rclcpp_action
   Threads
   rcpputils
-  benchmark
   fmt
 )
 
@@ -75,6 +74,7 @@ if(BUILD_TESTING)
   find_package(rclcpp_lifecycle REQUIRED)
   find_package(test_msgs REQUIRED)
   find_package(fmt REQUIRED)
+  find_package(benchmark REQUIRED)
 
   ament_add_gmock(thread_priority_tests test/thread_priority_tests.cpp)
   target_link_libraries(thread_priority_tests thread_priority)
@@ -126,11 +126,13 @@ if(BUILD_TESTING)
     ament_add_gmock(realtime_mutex_tests test/realtime_mutex_tests.cpp)
     target_link_libraries(realtime_mutex_tests realtime_tools)
   endif()
-endif()
 
-# Benchmark Tests
-add_executable(realtime_publishers_benchmark benchmark/realtime_publishers_benchmark.cpp)
-target_link_libraries(realtime_publishers_benchmark benchmark::benchmark realtime_tools ${test_msgs_TARGETS})
+  add_executable(realtime_publishers_benchmark benchmark/realtime_publishers_benchmark.cpp)
+  target_link_libraries(realtime_publishers_benchmark
+                        benchmark::benchmark
+                        realtime_tools
+                        ${test_msgs_TARGETS})
+endif()
 
 # Install
 install(

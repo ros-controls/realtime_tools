@@ -17,16 +17,18 @@
 #ifndef REALTIME_TOOLS__WAIT_FREE_REALTIME_PUBLISHER_HPP_
 #define REALTIME_TOOLS__WAIT_FREE_REALTIME_PUBLISHER_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "rclcpp/logging.hpp"
 #include "rclcpp/publisher.hpp"
 #include "realtime_tools/lock_free_queue.hpp"
 #include "realtime_tools/realtime_helpers.hpp"
@@ -34,12 +36,6 @@
 
 namespace realtime_tools
 {
-
-#if defined(_WIN32) || defined(__APPLE__)
-static constexpr bool kRealtimeSupport = false;
-#else
-static constexpr bool kRealtimeSupport = true;
-#endif
 
 template <class MessageT, std::size_t Capacity = 2>
 class WaitFreeRealtimePublisher
@@ -51,14 +47,15 @@ class WaitFreeRealtimePublisher
  * single-consumer (SPSC) queue from the realtime thread, and a separate non-realtime
  * thread handles the actual publishing operation.
  *
- * The publisher uses a polling mechanism with configurable sleep duration to check
- * for new messages in the queue, balancing CPU usage with publishing latency.
+ * Messages are copy-assigned into a fixed buffer of slots that is reused, so once each slot has
+ * held a message of the current size, pushing does not allocate.
  *
- * Default settings are derived from benchmarks, and are selected to balance low latency
- * while still having high publish rates. Use benchmarks to find your optimal settings.
+ * The publishing thread polls for new messages, sleeping for a configurable duration when there
+ * are none. Shorter sleeps lower latency but use more CPU; see
+ * benchmark/realtime_publishers_benchmark.cpp to measure the tradeoff.
  *
  * @tparam MessageT The ROS message type to publish
- * @tparam Capacity The maximum number of messages that can be queued (default: 2)
+ * @tparam Capacity Number of messages that can wait while another one is being published
  *
  * Example usage:
  * @code
@@ -73,6 +70,8 @@ class WaitFreeRealtimePublisher
  * @endcode
  */
 {
+  static_assert(Capacity > 0, "Capacity must be at least 1");
+
 public:
   using PublisherSharedPtr = typename rclcpp::Publisher<MessageT>::SharedPtr;
 
@@ -83,10 +82,8 @@ public:
    * The publishing thread is not started automatically; call start() to begin publishing.
    *
    * @param publisher The ROS publisher to wrap for realtime-safe publishing
-   * @param sleep_poll_duration The duration to sleep when the queue is empty, in microseconds
-   *                            (default: 1 microsecond). Lower values reduce latency but
-   *                            increase CPU usage; higher values reduce CPU usage but may
-   *                            increase publishing latency.
+   * @param sleep_poll_duration How long the publishing thread sleeps when there is nothing to
+   *                            publish. Lower values reduce latency but increase CPU usage.
    */
   explicit WaitFreeRealtimePublisher(
     PublisherSharedPtr publisher,
@@ -104,14 +101,18 @@ public:
    * The publishing thread is not started automatically; call start() to begin publishing.
    *
    * @param publisher A shared pointer to a publisher interface implementation
-   * @param sleep_poll_duration The duration to sleep when the queue is empty, in microseconds
-   *                            (default: 1 microsecond)
+   * @param sleep_poll_duration How long the publishing thread sleeps when there is nothing to
+   *                            publish
    */
   explicit WaitFreeRealtimePublisher(
     std::shared_ptr<utils::PublisherInterface<MessageT>> publisher,
     std::chrono::nanoseconds sleep_poll_duration = std::chrono::microseconds(1))
   : publisher_(publisher), sleep_poll_duration_(sleep_poll_duration)
   {
+    for (std::size_t i = 0; i < kNumSlots; ++i) {
+      // Cannot fail: the queue holds every slot.
+      static_cast<void>(available_slots_.push(i));
+    }
   }
 
   /**
@@ -124,9 +125,9 @@ public:
   /**
    * @brief Stop the publishing thread
    *
-   * Signals the publishing thread to exit and waits for it to complete.
-   * This method is idempotent and can be called multiple times safely.
-   * It is automatically called by the destructor.
+   * Signals the publishing thread to exit and waits for it to complete. Messages that have not
+   * been published yet are discarded. This method is idempotent and can be called multiple
+   * times safely. It is automatically called by the destructor.
    */
   void stop()
   {
@@ -134,37 +135,22 @@ public:
     if (thread_.joinable()) {
       thread_.join();
     }
-  }
 
-  /**
-   * @brief Start the publishing thread with realtime settings (not supported on Windows/macOS)
-   *
-   * This overload is disabled on platforms that don't support realtime scheduling.
-   * Attempting to call this method on unsupported platforms will result in a compile-time error.
-   *
-   * @tparam Allow Template parameter used for SFINAE to disable this method on unsupported platforms
-   * @param thread_priority The realtime thread priority (ignored on unsupported platforms)
-   * @param cpu_affinity The CPU affinity mask (ignored on unsupported platforms)
-   */
-  template <bool Allow = kRealtimeSupport, typename = void, typename = std::enable_if_t<!Allow>>
-  void start(int thread_priority, const std::vector<int> & cpu_affinity)
-  {
-    static_assert(
-      kRealtimeSupport,
-      "WaitFreeRealtimePublisher::start with realtime settings is not supported on this platform.");
+    std::size_t slot;
+    while (pending_slots_.pop(slot)) {
+      // Cannot fail: the queue holds every slot.
+      static_cast<void>(available_slots_.push(slot));
+    }
   }
 
   /**
    * @brief Start the publishing thread with realtime scheduling and CPU affinity
    *
-   * Starts the publishing thread with SCHED_FIFO scheduling policy and the specified
-   * thread priority and CPU affinity. This method is only available on Linux platforms.
-   *
-   * @param thread_priority The realtime thread priority for SCHED_FIFO scheduling (1-99)
-   * @param cpu_affinity Vector of CPU core IDs to which the thread should be pinned
-   * @throws std::runtime_error If the thread fails to start or realtime settings cannot be applied
+   * @param thread_priority SCHED_FIFO priority (1-99); 0 or less keeps the default scheduling
+   * @param cpu_affinity CPU core IDs to pin the thread to; empty for no pinning
+   * @throws std::runtime_error If the settings cannot be applied, e.g. without realtime
+   *         privileges or on platforms that do not support them
    */
-  template <bool Allow = kRealtimeSupport, typename = std::enable_if_t<Allow>>
   void start(int thread_priority, const std::vector<int> & cpu_affinity)
   {
     auto result = start_(thread_priority, cpu_affinity);
@@ -195,14 +181,23 @@ public:
   /**
    * @brief Push a message to the publishing queue (wait-free operation)
    *
-   * This method is wait-free and can be safely called from a realtime context.
-   * If the queue is full, the message will be dropped and the method returns false.
+   * Does not block or take locks. Copying the message only allocates if it is larger than any
+   * message previously stored in the slot. If the queue is full, the message is dropped and the
+   * method returns false.
    * WARNING: This method is not threadsafe if called in multiple threads.
    *
    * @param msg The message to publish
    * @return true if the message was successfully queued, false if the queue was full
    */
-  bool push(const MessageT & msg) { return message_queue_.push(msg); }
+  bool push(const MessageT & msg)
+  {
+    std::size_t slot;
+    if (!available_slots_.pop(slot)) {
+      return false;
+    }
+    msg_buffer_[slot] = msg;
+    return pending_slots_.push(slot);
+  }
 
   /**
    * @brief Check if the publishing thread is running
@@ -215,11 +210,8 @@ private:
   /**
    * @brief Internal method to start the publishing thread with optional realtime settings
    *
-   * This method handles the actual thread creation and configuration. It attempts to
-   * apply realtime scheduling and CPU affinity if requested.
+   * See start(int, const std::vector<int> &) for the parameters.
    *
-   * @param thread_priority The realtime thread priority (-1 for default scheduling, 1-99 for SCHED_FIFO)
-   * @param cpu_affinity Vector of CPU core IDs for thread affinity (empty for no affinity)
    * @return A pair containing success status and a descriptive message
    */
   std::pair<bool, std::string> start_(int thread_priority, const std::vector<int> & cpu_affinity)
@@ -227,58 +219,34 @@ private:
     if (!thread_.joinable()) {
       is_running_ = true;
 
-      // Check if realtime settings are applied. Note: condition variable complexity is to
-      // workaround current API limitation of realtime_helpers.
-      // FIXME: is it a problem if these go out of scope?
-      std::mutex notify_mtx;
-      std::condition_variable notify_cv;
-      bool ready = false;
-      bool settings_applied = false;
-      std::string msg = "Did not apply settings.";
+      // The publishing thread applies its own settings before it starts publishing, and
+      // reports back whether they succeeded.
+      std::promise<std::pair<bool, std::string>> settings_promise;
+      auto settings_result = settings_promise.get_future();
 
-      thread_ = std::thread([this, &notify_mtx, &notify_cv, &settings_applied, &msg, &ready,
-                             thread_priority, cpu_affinity]() {
-        {
-          std::unique_lock<std::mutex> lock(notify_mtx);
-          if (thread_priority > 0 && !configure_sched_fifo(thread_priority)) {
-            msg = "Failed to set SCHED_FIFO with priority " + std::to_string(thread_priority);
-            settings_applied = false;
-            notify_cv.notify_one();
-            ready = true;
+      thread_ = std::thread([this, thread_priority, cpu_affinity,
+                             settings_promise = std::move(settings_promise)]() mutable {
+        if (!cpu_affinity.empty()) {
+          auto affinity_result = set_current_thread_affinity(cpu_affinity);
+          if (!affinity_result.first) {
+            settings_promise.set_value(affinity_result);
             return;
-          } else {
-            settings_applied = true;
-            msg = "Settings applied successfully.";
-            notify_cv.notify_one();
-            ready = true;
           }
         }
-
-        // Publishing loop
+        if (thread_priority > 0 && !configure_sched_fifo(thread_priority)) {
+          settings_promise.set_value(
+            {false, "Failed to set SCHED_FIFO with priority " + std::to_string(thread_priority)});
+          return;
+        }
+        settings_promise.set_value({true, "Thread started."});
         publishing_loop();
       });
 
-      if (!cpu_affinity.empty()) {
-        auto affinity_result = set_thread_affinity(thread_.native_handle(), cpu_affinity);
-        if (!affinity_result.first) {
-          stop();
-          return affinity_result;
-        }
+      auto result = settings_result.get();
+      if (!result.first) {
+        stop();
       }
-
-      // Wait for thread scheduling/priorities to be applied, then check for result
-      {
-        std::unique_lock<std::mutex> lock(notify_mtx);
-        notify_cv.wait(lock, [&ready]() { return ready; });
-
-        // Stop thread if thread settings were not applied successfully.
-        if (!settings_applied) {
-          stop();
-          return {false, msg};
-        }
-      }
-
-      return {true, "Thread started."};
+      return result;
     }
 
     return {true, "Thread is already running."};
@@ -287,33 +255,41 @@ private:
   /**
    * @brief The main publishing loop executed by the background thread
    *
-   * This method runs in a separate thread and continuously polls the message queue.
-   * When a message is available, it pops the message and publishes it using the
-   * configured publisher. When the queue is empty, it sleeps for the configured
-   * duration to avoid busy-waiting.
+   * Publishes pending slots in order and makes them available to the producer again. When none
+   * are pending, it sleeps for the configured duration to avoid busy-waiting.
    */
   void publishing_loop()
   {
-    MessageT outgoing;
+    std::size_t slot;
     while (is_running_) {
-      if (message_queue_.empty()) {
-        // No message to publish, sleep briefly to avoid busy-waiting
+      if (!pending_slots_.pop(slot)) {
         std::this_thread::sleep_for(sleep_poll_duration_);
         continue;
       }
 
-      if (!message_queue_.pop(outgoing)) {
-        // Failed to pop message, continue to next iteration
-        continue;
+      try {
+        publisher_->publish(msg_buffer_.at(slot));
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR(
+          rclcpp::get_logger("WaitFreeRealtimePublisher"), "Failed to publish message: %s",
+          e.what());
       }
-
-      // Sends the outgoing message
-      publisher_->publish(outgoing);
+      // Cannot fail: the queue holds every slot.
+      static_cast<void>(available_slots_.push(slot));
     }
   }
 
-  /// Lock-free single-producer single-consumer queue for storing messages
-  LockFreeSPSCQueue<MessageT, Capacity> message_queue_;
+  /// Capacity queued messages plus the one being published
+  static constexpr std::size_t kNumSlots = Capacity + 1;
+
+  /// Message storage, reused so that copies into it do not reallocate
+  std::array<MessageT, kNumSlots> msg_buffer_;
+
+  /// Indices into msg_buffer_ the producer may write (consumer -> producer)
+  LockFreeSPSCQueue<std::size_t, kNumSlots> available_slots_;
+
+  /// Indices into msg_buffer_ waiting to be published, in push order (producer -> consumer)
+  LockFreeSPSCQueue<std::size_t, kNumSlots> pending_slots_;
 
   /// Publisher interface used to publish messages
   std::shared_ptr<utils::PublisherInterface<MessageT>> publisher_;

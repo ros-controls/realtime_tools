@@ -21,7 +21,6 @@
 
   <build_depend>ros2_control_cmake</build_depend>
 
-  <depend>google_benchmark_vendor</depend>
   <depend>libboost-dev</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
@@ -29,6 +28,7 @@
   <depend>fmt</depend>
 
   <test_depend>ament_cmake_gmock</test_depend>
+  <test_depend>google_benchmark_vendor</test_depend>
   <test_depend>lifecycle_msgs</test_depend>
   <test_depend>rclcpp_lifecycle</test_depend>
   <test_depend>test_msgs</test_depend>
