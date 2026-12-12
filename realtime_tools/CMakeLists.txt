@@ -96,7 +96,7 @@ if(BUILD_TESTING)
 
   ament_add_gmock(lock_free_queue_tests test/lock_free_queue_tests.cpp)
 
-  target_link_libraries(lock_free_queue_tests realtime_tools Boost::boost)
+  target_link_libraries(lock_free_queue_tests realtime_tools)
   if(UNIX AND NOT APPLE)
     target_link_libraries(lock_free_queue_tests atomic)
   endif()
@@ -116,8 +116,7 @@ if(BUILD_TESTING)
                         realtime_tools
                         thread_priority
                         ${lifecycle_msgs_TARGETS}
-                        rclcpp_lifecycle::rclcpp_lifecycle
-                        fmt::fmt)
+                        rclcpp_lifecycle::rclcpp_lifecycle)
 
   if(NOT WIN32)
     ament_add_gmock(realtime_mutex_tests test/realtime_mutex_tests.cpp)
@@ -138,5 +137,5 @@ install(TARGETS realtime_tools thread_priority
 )
 
 ament_export_targets(export_realtime_tools HAS_LIBRARY_TARGET)
-ament_export_dependencies(${THIS_PACKAGE_INCLUDE_DEPENDS})
+ament_export_dependencies(rclcpp_action fmt Threads)
 ament_package(CONFIG_EXTRAS cmake/realtime_tools-extras.cmake)
