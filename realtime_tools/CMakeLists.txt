@@ -134,8 +134,7 @@ if(BUILD_TESTING)
                             realtime_tools
                             ${test_msgs_TARGETS})
     else()
-      message(STATUS "Skipping realtime_publishers_benchmark: needs Google Benchmark >= 1.5.5, "
-                     "found '${benchmark_VERSION}'")
+      message(STATUS "Skipping realtime_publishers_benchmark: needs Google Benchmark >= 1.5.5, found '${benchmark_VERSION}'")
     endif()
   endif()
 endif()
