@@ -57,23 +57,19 @@
 #include "rclcpp/logging.hpp"
 #include "rclcpp/publisher.hpp"
 #include "realtime_tools/lock_free_queue.hpp"
-#include "realtime_tools/utils/publisher_interface.hpp"
 
 namespace realtime_tools
 {
+namespace detail
+{
 /**
- * \brief Publishes ROS messages from a realtime thread via a separate non-realtime thread.
+ * \brief Implementation of RealtimePublisher, publishing through any PublisherT.
  *
- * \tparam MessageT the ROS message type to publish
- * \tparam QueueCapacity 0 (default) hands messages over through a single slot guarded by a
- * mutex and wakes the publishing thread with a condition variable. A value > 0 selects the
- * wait-free queue mode: try_publish() copies into one of QueueCapacity + 1 reused slots
- * without locks or syscalls, and the publishing thread polls for messages, sleeping for a
- * duration fixed at construction. Up to QueueCapacity messages can wait while another one is
- * being published.
+ * PublisherT needs a publish(const MessageT &) method. Use RealtimePublisher instead; this
+ * class lets tests and benchmarks substitute their own publisher.
  */
-template <class MessageT, std::size_t QueueCapacity = 0>
-class RealtimePublisher
+template <class MessageT, std::size_t QueueCapacity, class PublisherT>
+class RealtimePublisherImpl
 {
   static constexpr bool kQueueMode = QueueCapacity > 0;
 
@@ -85,101 +81,25 @@ public:
   using PublishedType = typename rclcpp::TypeAdapter<MessageT>::custom_type;
   using ROSMessageType = typename rclcpp::TypeAdapter<MessageT>::ros_message_type;
 
-  RCLCPP_SMART_PTR_DEFINITIONS(RealtimePublisher)
-
   /// Default queue-mode poll sleep, about Linux's default timer slack.
   static constexpr std::chrono::microseconds kDefaultSleepPollDuration{50};
 
-  /**
-   * \brief Constructor for the realtime publisher that creates the publisher internally
-   *
-   * Starts a dedicated thread for message publishing.
-   * The publishing thread runs the publishingLoop() function to handle message
-   * delivery in a non-realtime context.
-   *
-   * \param node the node (or node interface/pointer) to create the publisher for
-   * \param topic_name the topic name on which we want to publish
-   * \param qos the QoS settings for the publisher
-   * \param options the publisher options
-   */
-  template <typename NodeT>
-  explicit RealtimePublisher(
-    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
-    const rclcpp::PublisherOptions & options = rclcpp::PublisherOptions())
+  /// Wraps publisher and starts the publishing thread.
+  explicit RealtimePublisherImpl(std::shared_ptr<PublisherT> publisher)
   {
-    initialize([&]() {
-      return rclcpp::create_publisher<MessageT>(
-        std::forward<NodeT>(node), topic_name, qos, options);
-    });
+    initialize(std::move(publisher));
   }
 
-  /**
-   * \brief Queue-mode constructor that creates the publisher internally and sets the poll sleep
-   *
-   * \param sleep_poll_duration how long the publishing thread sleeps when no message is queued
-   *
-   * See the constructor without sleep_poll_duration for the other parameters. Shorter sleeps
-   * lower delivery latency but use more CPU. Linux extends sleeps of SCHED_OTHER threads by up
-   * to ~50 us (timer slack), but not those of SCHED_FIFO threads, so very short sleeps cost much
-   * more CPU when the publishing thread runs with a realtime priority. The destructor can block
-   * for up to one sleep.
-   */
-  template <typename NodeT, std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
-  RealtimePublisher(
-    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
-    const rclcpp::PublisherOptions & options, std::chrono::nanoseconds sleep_poll_duration)
-  {
-    initialize(
-      [&]() {
-        return rclcpp::create_publisher<MessageT>(
-          std::forward<NodeT>(node), topic_name, qos, options);
-      },
-      sleep_poll_duration);
-  }
-
-  /**
-   * \brief Constructor for the realtime publisher
-   *
-   * Starts a dedicated thread for message publishing.
-   * The publishing thread runs the publishingLoop() function to handle message
-   * delivery in a non-realtime context.
-   *
-   * \param publisher the ROS publisher to wrap
-   */
-  [[deprecated("Use the constructor that creates the publisher internally instead.")]]
-  explicit RealtimePublisher(PublisherSharedPtr publisher)
-  {
-    initialize([&]() { return publisher; });
-  }
-
-  /**
-   * \brief Constructor for the realtime publisher wrapping a generic publisher interface
-   *
-   * Starts a dedicated thread for message publishing. Mainly intended for tests and benchmarks.
-   *
-   * \param publisher the publisher interface to wrap
-   */
-  explicit RealtimePublisher(std::shared_ptr<utils::PublisherInterface<MessageT>> publisher)
-  {
-    initialize([&]() { return publisher; });
-  }
-
-  /**
-   * \brief Queue-mode constructor wrapping a generic publisher interface and setting the poll
-   * sleep
-   *
-   * See the node constructor taking sleep_poll_duration for its meaning.
-   */
+  /// Queue-mode constructor that also sets the poll sleep; see RealtimePublisher.
   template <std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
-  RealtimePublisher(
-    std::shared_ptr<utils::PublisherInterface<MessageT>> publisher,
-    std::chrono::nanoseconds sleep_poll_duration)
+  RealtimePublisherImpl(
+    std::shared_ptr<PublisherT> publisher, std::chrono::nanoseconds sleep_poll_duration)
   {
-    initialize([&]() { return publisher; }, sleep_poll_duration);
+    initialize(std::move(publisher), sleep_poll_duration);
   }
 
   /// Destructor
-  ~RealtimePublisher()
+  ~RealtimePublisherImpl()
   {
     RCLCPP_DEBUG(rclcpp::get_logger("realtime_tools"), "Waiting for publishing thread to stop....");
     stop();
@@ -298,12 +218,11 @@ public:
   }
 
 private:
-  template <typename PublisherCreator>
   void initialize(
-    PublisherCreator && creator,
+    std::shared_ptr<PublisherT> publisher,
     std::chrono::nanoseconds sleep_poll_duration = kDefaultSleepPollDuration)
   {
-    publisher_ = wrap(creator());
+    publisher_ = std::move(publisher);
     is_running_ = false;
     keep_running_ = true;
     turn_ = State::LOOP_NOT_STARTED;
@@ -314,9 +233,9 @@ private:
         // Cannot fail: the queue holds every slot.
         static_cast<void>(queue_.available_slots.push(i));
       }
-      thread_ = std::thread(&RealtimePublisher::queuePublishingLoop, this);
+      thread_ = std::thread(&RealtimePublisherImpl::queuePublishingLoop, this);
     } else {
-      thread_ = std::thread(&RealtimePublisher::publishingLoop, this);
+      thread_ = std::thread(&RealtimePublisherImpl::publishingLoop, this);
     }
 
     // Wait for the thread to be ready before proceeding
@@ -326,17 +245,6 @@ private:
            turn_.load(std::memory_order_acquire) == State::LOOP_NOT_STARTED) {
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
-  }
-
-  static std::shared_ptr<utils::PublisherInterface<MessageT>> wrap(PublisherSharedPtr publisher)
-  {
-    return std::make_shared<utils::ROSPublisherWrapper<MessageT>>(publisher);
-  }
-
-  static std::shared_ptr<utils::PublisherInterface<MessageT>> wrap(
-    std::shared_ptr<utils::PublisherInterface<MessageT>> publisher)
-  {
-    return publisher;
   }
 
   /**
@@ -350,8 +258,8 @@ private:
   }
 
   // non-copyable
-  RealtimePublisher(const RealtimePublisher &) = delete;
-  RealtimePublisher & operator=(const RealtimePublisher &) = delete;
+  RealtimePublisherImpl(const RealtimePublisherImpl &) = delete;
+  RealtimePublisherImpl & operator=(const RealtimePublisherImpl &) = delete;
 
   bool is_running() const { return is_running_; }
 
@@ -440,7 +348,7 @@ private:
 
   std::conditional_t<kQueueMode, QueueState, NoQueueState> queue_;
 
-  std::shared_ptr<utils::PublisherInterface<MessageT>> publisher_;
+  std::shared_ptr<PublisherT> publisher_;
   std::atomic<bool> is_running_;
   std::atomic<bool> keep_running_;
 
@@ -453,6 +361,84 @@ private:
 
   enum class State : int { REALTIME, NON_REALTIME, LOOP_NOT_STARTED };
   std::atomic<State> turn_;  // Who's turn is it to use msg_?
+};
+}  // namespace detail
+
+/**
+ * \brief Publishes ROS messages from a realtime thread via a separate non-realtime thread.
+ *
+ * \tparam MessageT the ROS message type to publish
+ * \tparam QueueCapacity 0 (default) hands messages over through a single slot guarded by a
+ * mutex and wakes the publishing thread with a condition variable. A value > 0 selects the
+ * wait-free queue mode: try_publish() copies into one of QueueCapacity + 1 reused slots
+ * without locks or syscalls, and the publishing thread polls for messages, sleeping for a
+ * duration fixed at construction. Up to QueueCapacity messages can wait while another one is
+ * being published.
+ */
+template <class MessageT, std::size_t QueueCapacity = 0>
+class RealtimePublisher
+: public detail::RealtimePublisherImpl<MessageT, QueueCapacity, rclcpp::Publisher<MessageT>>
+{
+  using Base = detail::RealtimePublisherImpl<MessageT, QueueCapacity, rclcpp::Publisher<MessageT>>;
+
+public:
+  RCLCPP_SMART_PTR_DEFINITIONS(RealtimePublisher)
+
+  /**
+   * \brief Constructor for the realtime publisher that creates the publisher internally
+   *
+   * Starts a dedicated thread for message publishing.
+   * The publishing thread runs the publishingLoop() function to handle message
+   * delivery in a non-realtime context.
+   *
+   * \param node the node (or node interface/pointer) to create the publisher for
+   * \param topic_name the topic name on which we want to publish
+   * \param qos the QoS settings for the publisher
+   * \param options the publisher options
+   */
+  template <typename NodeT>
+  explicit RealtimePublisher(
+    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
+    const rclcpp::PublisherOptions & options = rclcpp::PublisherOptions())
+  : Base(rclcpp::create_publisher<MessageT>(std::forward<NodeT>(node), topic_name, qos, options))
+  {
+  }
+
+  /**
+   * \brief Queue-mode constructor that creates the publisher internally and sets the poll sleep
+   *
+   * \param sleep_poll_duration how long the publishing thread sleeps when no message is queued
+   *
+   * See the constructor without sleep_poll_duration for the other parameters. Shorter sleeps
+   * lower delivery latency but use more CPU. Linux extends sleeps of SCHED_OTHER threads by up
+   * to ~50 us (timer slack), but not those of SCHED_FIFO threads, so very short sleeps cost much
+   * more CPU when the publishing thread runs with a realtime priority. The destructor can block
+   * for up to one sleep.
+   */
+  template <typename NodeT, std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
+  RealtimePublisher(
+    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
+    const rclcpp::PublisherOptions & options, std::chrono::nanoseconds sleep_poll_duration)
+  : Base(
+      rclcpp::create_publisher<MessageT>(std::forward<NodeT>(node), topic_name, qos, options),
+      sleep_poll_duration)
+  {
+  }
+
+  /**
+   * \brief Constructor for the realtime publisher
+   *
+   * Starts a dedicated thread for message publishing.
+   * The publishing thread runs the publishingLoop() function to handle message
+   * delivery in a non-realtime context.
+   *
+   * \param publisher the ROS publisher to wrap
+   */
+  [[deprecated("Use the constructor that creates the publisher internally instead.")]]
+  explicit RealtimePublisher(typename Base::PublisherSharedPtr publisher)
+  : Base(std::move(publisher))
+  {
+  }
 };
 
 template <class MessageT, std::size_t QueueCapacity = 0>

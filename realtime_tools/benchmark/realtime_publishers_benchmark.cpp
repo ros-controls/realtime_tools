@@ -69,7 +69,6 @@
 
 #include <realtime_tools/realtime_helpers.hpp>
 #include <realtime_tools/realtime_publisher.hpp>
-#include <realtime_tools/utils/publisher_interface.hpp>
 
 namespace
 {
@@ -180,12 +179,12 @@ struct DynamicSizeMsg
 // Records when each message reaches publish(). The publisher thread writes delivered_ns_; it is
 // only read after that thread has been joined.
 template <class Msg>
-class BenchmarkPublisher : public realtime_tools::utils::PublisherInterface<typename Msg::Type>
+class BenchmarkPublisher
 {
 public:
   explicit BenchmarkPublisher(std::size_t capacity) : delivered_ns_(capacity, -1) {}
 
-  void publish(const typename Msg::Type & msg) override
+  void publish(const typename Msg::Type & msg)
   {
     const auto seq = Msg::get_seq(msg);
     if (seq < delivered_ns_.size()) {
@@ -319,8 +318,8 @@ void benchmark_realtime_publisher(benchmark::State & state, const ThreadConfig &
   run_fixed_rate<Msg>(
     state, config,
     [](std::shared_ptr<BenchmarkPublisher<Msg>> pub) {
-      return std::make_unique<realtime_tools::RealtimePublisher<MsgT>>(
-        std::static_pointer_cast<realtime_tools::utils::PublisherInterface<MsgT>>(pub));
+      return std::make_unique<
+        realtime_tools::detail::RealtimePublisherImpl<MsgT, 0, BenchmarkPublisher<Msg>>>(pub);
     },
     [](auto & rt_pub, const MsgT & msg) { return rt_pub.try_publish(msg); });
 }
@@ -333,8 +332,8 @@ void benchmark_queue_mode_realtime_publisher(benchmark::State & state, const Thr
   run_fixed_rate<Msg>(
     state, config,
     [poll](std::shared_ptr<BenchmarkPublisher<Msg>> pub) {
-      return std::make_unique<realtime_tools::RealtimePublisher<MsgT, kQueueCapacity>>(
-        std::static_pointer_cast<realtime_tools::utils::PublisherInterface<MsgT>>(pub), poll);
+      return std::make_unique<realtime_tools::detail::RealtimePublisherImpl<
+        MsgT, kQueueCapacity, BenchmarkPublisher<Msg>>>(pub, poll);
     },
     [](auto & rt_pub, const MsgT & msg) { return rt_pub.try_publish(msg); });
 }

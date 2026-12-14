@@ -29,18 +29,18 @@
 #include "rclcpp/node.hpp"
 
 #include <realtime_tools/realtime_publisher.hpp>
-#include <realtime_tools/utils/publisher_interface.hpp>
 
 using EmptyMsg = test_msgs::msg::Empty;
 
-template <std::size_t QueueCapacity>
-using QueuedPublisher = realtime_tools::RealtimePublisher<EmptyMsg, QueueCapacity>;
-
-class MockPublisher : public realtime_tools::utils::PublisherInterface<EmptyMsg>
+class MockPublisher
 {
 public:
-  MOCK_METHOD(void, publish, (const EmptyMsg & msg), (override));
+  MOCK_METHOD(void, publish, (const EmptyMsg & msg));
 };
+
+template <std::size_t QueueCapacity>
+using QueuedPublisher =
+  realtime_tools::detail::RealtimePublisherImpl<EmptyMsg, QueueCapacity, MockPublisher>;
 
 class PublishTest : public ::testing::TestWithParam<int>
 {
@@ -240,12 +240,12 @@ TEST(RealtimePublisherQueueModeTests, ROSPublisher)
   auto node = std::make_shared<rclcpp::Node>("queue_mode_publisher");
   rclcpp::QoS qos(10);
   qos.reliable().transient_local();
-  QueuedPublisher<2> rt_pub(node, "~/rt_publish", qos);
+  realtime_tools::RealtimePublisher<EmptyMsg, 2> rt_pub(node, "~/rt_publish", qos);
 
   EXPECT_TRUE(rt_pub.get_thread().joinable());
   EXPECT_TRUE(rt_pub.try_publish(EmptyMsg()));
 
-  QueuedPublisher<2> rt_pub_with_poll(
+  realtime_tools::RealtimePublisher<EmptyMsg, 2> rt_pub_with_poll(
     node, "~/rt_publish_poll", qos, rclcpp::PublisherOptions(), std::chrono::microseconds(10));
   EXPECT_TRUE(rt_pub_with_poll.try_publish(EmptyMsg()));
 
