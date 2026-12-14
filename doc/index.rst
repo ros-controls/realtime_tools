@@ -57,7 +57,7 @@ There exist the following typical use-cases for ros2_controllers:
 
 * Passing the latest sample from a hardware driver thread to the realtime thread (one-way, e.g. in ``read()``): Use the ``realtime_tools::RealtimeTripleBuffer``. Neither the driver nor the control loop ever blocks.
 
-* Send data from the realtime thread to the non-realtime thread for publishing data (one-way): Use the ``realtime_tools::RealtimePublisher``.
+* Send data from the realtime thread to the non-realtime thread for publishing data (one-way): Use the ``realtime_tools::RealtimePublisher``. Use its wait-free mode (``QueueCapacity > 0``) if the realtime thread must never take a lock or make a syscall.
 
 * Exchange data (two-way) between a non-realtime thread and a realtime-thread like state information, current goals etc.:
 

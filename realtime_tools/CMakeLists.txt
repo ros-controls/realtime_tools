@@ -74,6 +74,7 @@ if(BUILD_TESTING)
   find_package(rclcpp_lifecycle REQUIRED)
   find_package(test_msgs REQUIRED)
   find_package(fmt REQUIRED)
+  find_package(benchmark REQUIRED)
 
   ament_add_gmock(thread_priority_tests test/thread_priority_tests.cpp)
   target_link_libraries(thread_priority_tests thread_priority)
@@ -122,6 +123,17 @@ if(BUILD_TESTING)
   if(NOT WIN32)
     ament_add_gmock(realtime_mutex_tests test/realtime_mutex_tests.cpp)
     target_link_libraries(realtime_mutex_tests realtime_tools)
+
+    # Uses POSIX thread scheduling APIs, and benchmark::AddCustomContext/Shutdown from 1.5.5.
+    if(benchmark_VERSION VERSION_GREATER_EQUAL 1.5.5)
+      add_executable(realtime_publishers_benchmark benchmark/realtime_publishers_benchmark.cpp)
+      target_link_libraries(realtime_publishers_benchmark
+                            benchmark::benchmark
+                            realtime_tools
+                            ${test_msgs_TARGETS})
+    else()
+      message(STATUS "Skipping realtime_publishers_benchmark: needs Google Benchmark >= 1.5.5, found '${benchmark_VERSION}'")
+    endif()
   endif()
 endif()
 
