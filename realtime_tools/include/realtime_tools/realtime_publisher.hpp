@@ -68,8 +68,8 @@ namespace realtime_tools
  * \tparam QueueCapacity 0 (default) hands messages over through a single slot guarded by a
  * mutex and wakes the publishing thread with a condition variable. A value > 0 selects the
  * wait-free queue mode: try_publish() copies into one of QueueCapacity + 1 reused slots
- * without locks or syscalls, and the publishing thread polls for messages (see
- * set_sleep_poll_duration()). Up to QueueCapacity messages can wait while another one is
+ * without locks or syscalls, and the publishing thread polls for messages, sleeping for a
+ * duration fixed at construction. Up to QueueCapacity messages can wait while another one is
  * being published.
  */
 template <class MessageT, std::size_t QueueCapacity = 0>
@@ -87,7 +87,7 @@ public:
 
   RCLCPP_SMART_PTR_DEFINITIONS(RealtimePublisher)
 
-  /// Default for set_sleep_poll_duration(), about Linux's default timer slack.
+  /// Default queue-mode poll sleep, about Linux's default timer slack.
   static constexpr std::chrono::microseconds kDefaultSleepPollDuration{50};
 
   /**
@@ -111,6 +111,30 @@ public:
       return rclcpp::create_publisher<MessageT>(
         std::forward<NodeT>(node), topic_name, qos, options);
     });
+  }
+
+  /**
+   * \brief Queue-mode constructor that creates the publisher internally and sets the poll sleep
+   *
+   * \param sleep_poll_duration how long the publishing thread sleeps when no message is queued
+   *
+   * See the constructor without sleep_poll_duration for the other parameters. Shorter sleeps
+   * lower delivery latency but use more CPU. Linux extends sleeps of SCHED_OTHER threads by up
+   * to ~50 us (timer slack), but not those of SCHED_FIFO threads, so very short sleeps cost much
+   * more CPU when the publishing thread runs with a realtime priority. The destructor can block
+   * for up to one sleep.
+   */
+  template <typename NodeT, std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
+  RealtimePublisher(
+    NodeT && node, const std::string & topic_name, const rclcpp::QoS & qos,
+    const rclcpp::PublisherOptions & options, std::chrono::nanoseconds sleep_poll_duration)
+  {
+    initialize(
+      [&]() {
+        return rclcpp::create_publisher<MessageT>(
+          std::forward<NodeT>(node), topic_name, qos, options);
+      },
+      sleep_poll_duration);
   }
 
   /**
@@ -138,6 +162,20 @@ public:
   explicit RealtimePublisher(std::shared_ptr<utils::PublisherInterface<MessageT>> publisher)
   {
     initialize([&]() { return publisher; });
+  }
+
+  /**
+   * \brief Queue-mode constructor wrapping a generic publisher interface and setting the poll
+   * sleep
+   *
+   * See the node constructor taking sleep_poll_duration for its meaning.
+   */
+  template <std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
+  RealtimePublisher(
+    std::shared_ptr<utils::PublisherInterface<MessageT>> publisher,
+    std::chrono::nanoseconds sleep_poll_duration)
+  {
+    initialize([&]() { return publisher; }, sleep_poll_duration);
   }
 
   /// Destructor
@@ -259,22 +297,11 @@ public:
     return msg_mutex_;
   }
 
-  /**
-   * \brief Set how long the publishing thread sleeps when no message is queued. Queue mode only.
-   *
-   * Shorter sleeps lower delivery latency but use more CPU. Linux extends sleeps of SCHED_OTHER
-   * threads by up to ~50 us (timer slack), but not those of SCHED_FIFO threads, so very short
-   * sleeps cost much more CPU when the publishing thread runs with a realtime priority.
-   */
-  template <std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
-  void set_sleep_poll_duration(std::chrono::nanoseconds duration)
-  {
-    queue_.sleep_poll_duration.store(duration, std::memory_order_relaxed);
-  }
-
 private:
   template <typename PublisherCreator>
-  void initialize(PublisherCreator && creator)
+  void initialize(
+    PublisherCreator && creator,
+    std::chrono::nanoseconds sleep_poll_duration = kDefaultSleepPollDuration)
   {
     publisher_ = wrap(creator());
     is_running_ = false;
@@ -282,6 +309,7 @@ private:
     turn_ = State::LOOP_NOT_STARTED;
 
     if constexpr (kQueueMode) {
+      queue_.sleep_poll_duration = sleep_poll_duration;
       for (std::size_t i = 0; i < kNumSlots; ++i) {
         // Cannot fail: the queue holds every slot.
         static_cast<void>(queue_.available_slots.push(i));
@@ -375,7 +403,7 @@ private:
     std::size_t slot;
     while (keep_running_) {
       if (!queue_.pending_slots.pop(slot)) {
-        std::this_thread::sleep_for(queue_.sleep_poll_duration.load(std::memory_order_relaxed));
+        std::this_thread::sleep_for(queue_.sleep_poll_duration);
         continue;
       }
 
@@ -403,7 +431,8 @@ private:
     LockFreeSPSCQueue<std::size_t, kNumSlots> available_slots;
     /// Slots waiting to be published, in order (realtime thread -> publishing thread)
     LockFreeSPSCQueue<std::size_t, kNumSlots> pending_slots;
-    std::atomic<std::chrono::nanoseconds> sleep_poll_duration{kDefaultSleepPollDuration};
+    /// Set before the publishing thread starts and not changed afterwards
+    std::chrono::nanoseconds sleep_poll_duration{kDefaultSleepPollDuration};
   };
   struct NoQueueState
   {

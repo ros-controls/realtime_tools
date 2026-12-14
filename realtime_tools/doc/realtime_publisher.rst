@@ -47,9 +47,15 @@ Wait-free queue mode
   // Up to 2 messages can wait while another one is being published.
   std::unique_ptr<realtime_tools::RealtimePublisher<my_msgs::msg::MyMsg, 2>> state_publisher_;
 
+  // Optionally pass the poll sleep of the publishing thread as the last constructor argument.
+  state_publisher_ =
+    std::make_unique<realtime_tools::RealtimePublisher<my_msgs::msg::MyMsg, 2>>(
+      get_node(), "~/state", rclcpp::SystemDefaultsQoS(), rclcpp::PublisherOptions(),
+      std::chrono::microseconds(100));
+
 Differences from the default mode:
 
-* The publishing thread polls the queue. ``set_sleep_poll_duration()`` (default 50 us) trades delivery latency for CPU usage. Sleeps much shorter than the default can use a large share of a core when the thread runs with ``SCHED_FIFO``, because Linux does not extend realtime threads' sleeps the way it does for normal threads.
+* The publishing thread polls the queue, sleeping for a duration set at construction (default 50 us) that trades delivery latency for CPU usage. Sleeps much shorter than the default can use a large share of a core when the thread runs with ``SCHED_FIFO``, because Linux does not extend realtime threads' sleeps the way it does for normal threads. Destruction can block for up to one sleep.
 * Up to ``QueueCapacity`` messages can wait while another one is being published.
 * ``stop()`` (also called by the destructor) discards messages that have not been published yet.
 * ``try_publish()`` and ``can_publish()`` must only be called from one thread.

@@ -207,6 +207,33 @@ TEST(RealtimePublisherQueueModeTests, Stop)
   rt_pub.stop();
 }
 
+TEST(RealtimePublisherQueueModeTests, SleepPollDurationDelaysPublish)
+{
+  using namespace std::chrono_literals;
+  constexpr auto kPoll = 200ms;
+  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
+
+  std::mutex mtx;
+  std::condition_variable publish_cv;
+  bool published{false};
+  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_))
+    .Times(1)
+    .WillOnce(testing::InvokeWithoutArgs([&]() {
+      std::lock_guard<std::mutex> lock(mtx);
+      published = true;
+      publish_cv.notify_one();
+    }));
+
+  // The publishing thread starts sleeping on the empty queue before the constructor returns.
+  QueuedPublisher<2> rt_pub(mock_publisher_ptr, kPoll);
+  const auto start = std::chrono::steady_clock::now();
+  ASSERT_TRUE(rt_pub.try_publish(EmptyMsg()));
+
+  std::unique_lock<std::mutex> lock(mtx);
+  ASSERT_TRUE(publish_cv.wait_for(lock, 10 * kPoll, [&published]() { return published; }));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, kPoll / 2);
+}
+
 TEST(RealtimePublisherQueueModeTests, ROSPublisher)
 {
   rclcpp::init(0, nullptr);
@@ -217,6 +244,10 @@ TEST(RealtimePublisherQueueModeTests, ROSPublisher)
 
   EXPECT_TRUE(rt_pub.get_thread().joinable());
   EXPECT_TRUE(rt_pub.try_publish(EmptyMsg()));
+
+  QueuedPublisher<2> rt_pub_with_poll(
+    node, "~/rt_publish_poll", qos, rclcpp::PublisherOptions(), std::chrono::microseconds(10));
+  EXPECT_TRUE(rt_pub_with_poll.try_publish(EmptyMsg()));
 
   rclcpp::shutdown();
 }

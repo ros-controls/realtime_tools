@@ -77,8 +77,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::chrono::seconds kRunDuration{2};
 constexpr std::chrono::milliseconds kDrainTimeout{500};
-// Number of float64 values in DynamicSizeMsg; comparable in size to a JointState with ~20 joints.
-constexpr std::size_t kDynamicSizeMsgLength = 64;
+// DynamicSizeMsg mimics a sensor_msgs/JointState with this many joints.
+constexpr std::size_t kNumJoints = 20;
 // QueueCapacity used for the queue mode benchmarks.
 constexpr std::size_t kQueueCapacity = 2;
 // Library default poll interval; it is the same for every message type.
@@ -155,8 +155,10 @@ struct FixedSizeMsg
   static uint64_t get_seq(const Type & msg) { return msg.uint64_value; }
 };
 
-// Message with vectors. Copies into a reused message keep its capacity, but RealtimePublisher
-// copies into a fresh message on its publisher thread, which allocates while holding the lock.
+// Message shaped like a JointState: a name per joint (each longer than the small-string buffer, so
+// each is its own allocation) and position, velocity and effort values. Copies into a reused
+// message keep its capacity, but RealtimePublisher copies into a fresh message on its publisher
+// thread, which allocates while holding the lock.
 struct DynamicSizeMsg
 {
   using Type = test_msgs::msg::UnboundedSequences;
@@ -164,7 +166,10 @@ struct DynamicSizeMsg
   static Type make()
   {
     Type msg;
-    msg.float64_values.resize(kDynamicSizeMsgLength, 1.0);
+    for (std::size_t i = 0; i < kNumJoints; ++i) {
+      msg.string_values.push_back("robot_arm_joint_" + std::to_string(i) + "_position");
+    }
+    msg.float64_values.resize(3 * kNumJoints, 1.0);
     msg.uint64_values.resize(1);
     return msg;
   }
@@ -328,10 +333,8 @@ void benchmark_queue_mode_realtime_publisher(benchmark::State & state, const Thr
   run_fixed_rate<Msg>(
     state, config,
     [poll](std::shared_ptr<BenchmarkPublisher<Msg>> pub) {
-      auto rt_pub = std::make_unique<realtime_tools::RealtimePublisher<MsgT, kQueueCapacity>>(
-        std::static_pointer_cast<realtime_tools::utils::PublisherInterface<MsgT>>(pub));
-      rt_pub->set_sleep_poll_duration(poll);
-      return rt_pub;
+      return std::make_unique<realtime_tools::RealtimePublisher<MsgT, kQueueCapacity>>(
+        std::static_pointer_cast<realtime_tools::utils::PublisherInterface<MsgT>>(pub), poll);
     },
     [](auto & rt_pub, const MsgT & msg) { return rt_pub.try_publish(msg); });
 }
