@@ -75,6 +75,9 @@ class WaitFreeRealtimePublisher
 public:
   using PublisherSharedPtr = typename rclcpp::Publisher<MessageT>::SharedPtr;
 
+  /// Default sleep_poll_duration for the constructors.
+  static constexpr std::chrono::microseconds kDefaultSleepPollDuration{1};
+
   /**
    * @brief Constructor that wraps a ROS publisher
    *
@@ -87,7 +90,7 @@ public:
    */
   explicit WaitFreeRealtimePublisher(
     PublisherSharedPtr publisher,
-    std::chrono::nanoseconds sleep_poll_duration = std::chrono::microseconds(1))
+    std::chrono::nanoseconds sleep_poll_duration = kDefaultSleepPollDuration)
   : WaitFreeRealtimePublisher(
       std::make_shared<utils::ROSPublisherWrapper<MessageT>>(publisher), sleep_poll_duration)
   {
@@ -106,7 +109,7 @@ public:
    */
   explicit WaitFreeRealtimePublisher(
     std::shared_ptr<utils::PublisherInterface<MessageT>> publisher,
-    std::chrono::nanoseconds sleep_poll_duration = std::chrono::microseconds(1))
+    std::chrono::nanoseconds sleep_poll_duration = kDefaultSleepPollDuration)
   : publisher_(publisher), sleep_poll_duration_(sleep_poll_duration)
   {
     for (std::size_t i = 0; i < kNumSlots; ++i) {
