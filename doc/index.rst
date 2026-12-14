@@ -26,6 +26,8 @@ This class provides a base implementation for lock-free queues on top of `Boost.
 .. ---------------------
 .. include:: ../realtime_tools/doc/realtime_publisher.rst
 
+.. include:: ../realtime_tools/doc/wait_free_realtime_publisher.rst
+
 Guidelines
 =================
 There exist the following typical use-cases for ros2_controllers:
@@ -35,7 +37,7 @@ There exist the following typical use-cases for ros2_controllers:
    * If you care only about the latest received message, use the ``realtime_tools::RealtimeThreadSafeBox``.
    * If you care about the intermediate messages, i.e., receiving more than one message before the realtime-thread can process it: Use the ``realtime_tools::LockFreeQueue`` and set a suitable queue size for your application, i.e., consider the maximum expected topic rate vs controller update rate.
 
-* Send data from the realtime thread to the non-realtime thread for publishing data (one-way): Use the ``realtime_tools::RealtimePublisher``.
+* Send data from the realtime thread to the non-realtime thread for publishing data (one-way): Use the ``realtime_tools::RealtimePublisher``, or the ``realtime_tools::WaitFreeRealtimePublisher`` if the realtime thread must never take a lock or allocate.
 
 * Exchange data (two-way) between a non-realtime thread and a realtime-thread like state information, current goals etc.:
 

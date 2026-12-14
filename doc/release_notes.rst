@@ -12,3 +12,7 @@ AsyncFunctionHandler
 LockFreeQueue
 *******************************
 * Added ``LockFreePooledSPSCQueue`` for large or move-only types, backed by a preallocated pool (`#606 <https://github.com/ros-controls/realtime_tools/pull/606>`__, `#615 <https://github.com/ros-controls/realtime_tools/pull/615>`__).
+
+RealtimePublisher
+*******************************
+* Added ``WaitFreeRealtimePublisher``, a lock-free alternative to ``RealtimePublisher``. Its publishing thread can run with ``SCHED_FIFO`` and CPU affinity. Added a benchmark comparing both publishers (`#461 <https://github.com/ros-controls/realtime_tools/pull/461>`__).
