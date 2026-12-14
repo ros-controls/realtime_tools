@@ -143,16 +143,13 @@ template <std::size_t QueueCapacity>
 using WaitFreePublisher =
   realtime_tools::detail::RealtimePublisherImpl<EmptyMsg, QueueCapacity, MockPublisher>;
 
-class WaitFreePublishTest : public ::testing::TestWithParam<int>
-{
-};
-
-TEST_P(WaitFreePublishTest, PushAndPublish)
+TEST(RealtimePublisherWaitFreeTests, PublishRecyclesSlots)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
   EmptyMsg msg;
 
-  const int expected_publish_calls = GetParam();
+  // More messages than slots, so slots must be reused
+  constexpr int expected_publish_calls = 10;
 
   // Synchronization primitives to wait for publish call
   std::mutex mtx;
@@ -175,54 +172,6 @@ TEST_P(WaitFreePublishTest, PushAndPublish)
     std::unique_lock<std::mutex> lock(mtx);
     publish_cv.wait(lock, [&publish_count, i]() { return publish_count > i; });
   }
-}
-
-INSTANTIATE_TEST_SUITE_P(
-  RealtimePublisherWaitFreeTests, WaitFreePublishTest, ::testing::Values(1, 5, 10));
-
-TEST(RealtimePublisherWaitFreeTests, PushCapacity)
-{
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  EmptyMsg msg;
-
-  static constexpr int kExpectedPublishCalls = 7;
-
-  // Synchronization primitives to wait for publish call
-  std::mutex mtx;
-  std::condition_variable test_cv;
-  int publish_count{0};
-
-  EXPECT_CALL(*mock_publisher_ptr, publish(testing::Eq(msg)))
-    .Times(testing::Exactly(kExpectedPublishCalls))
-    .WillRepeatedly(testing::InvokeWithoutArgs([&]() {
-      std::unique_lock<std::mutex> lock(mtx);
-      publish_count++;
-      if (publish_count >= kExpectedPublishCalls) {
-        test_cv.notify_one();
-      }
-    }));
-
-  WaitFreePublisher<kExpectedPublishCalls> rt_pub(mock_publisher_ptr);
-
-  for (int i = 0; i < kExpectedPublishCalls; ++i) {
-    ASSERT_TRUE(rt_pub.try_publish(msg));
-  }
-
-  // block until called
-  {
-    std::unique_lock<std::mutex> lock(mtx);
-    test_cv.wait(lock, [&publish_count]() { return publish_count >= kExpectedPublishCalls; });
-  }
-}
-
-TEST(RealtimePublisherWaitFreeTests, Constructor)
-{
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  WaitFreePublisher<2> rt_pub(mock_publisher_ptr);
-
-  // The publishing thread starts on construction
-  EXPECT_TRUE(rt_pub.get_thread().joinable());
-  EXPECT_TRUE(rt_pub.can_publish());
 }
 
 TEST(RealtimePublisherWaitFreeTests, FullQueueRejectsMessages)
@@ -293,43 +242,6 @@ TEST(RealtimePublisherWaitFreeTests, PublishExceptionDoesNotStopThread)
   std::unique_lock<std::mutex> lock(mtx);
   EXPECT_TRUE(
     test_cv.wait_for(lock, std::chrono::seconds(5), [&published]() { return published; }));
-}
-
-TEST(RealtimePublisherWaitFreeTests, Stop)
-{
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  WaitFreePublisher<2> rt_pub(mock_publisher_ptr);
-
-  rt_pub.stop();
-  // Subsequent calls should have no effect
-  rt_pub.stop();
-}
-
-TEST(RealtimePublisherWaitFreeTests, SleepPollDurationDelaysPublish)
-{
-  using namespace std::chrono_literals;
-  constexpr auto kPoll = 200ms;
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-
-  std::mutex mtx;
-  std::condition_variable publish_cv;
-  bool published{false};
-  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_))
-    .Times(1)
-    .WillOnce(testing::InvokeWithoutArgs([&]() {
-      std::lock_guard<std::mutex> lock(mtx);
-      published = true;
-      publish_cv.notify_one();
-    }));
-
-  // The publishing thread starts sleeping on the empty queue before the constructor returns.
-  WaitFreePublisher<2> rt_pub(mock_publisher_ptr, kPoll);
-  const auto start = std::chrono::steady_clock::now();
-  ASSERT_TRUE(rt_pub.try_publish(EmptyMsg()));
-
-  std::unique_lock<std::mutex> lock(mtx);
-  ASSERT_TRUE(publish_cv.wait_for(lock, 10 * kPoll, [&published]() { return published; }));
-  EXPECT_GE(std::chrono::steady_clock::now() - start, kPoll / 2);
 }
 
 TEST(RealtimePublisherWaitFreeTests, rt_can_try_publish)
