@@ -14,11 +14,11 @@
 
 // Author: Brian Jin
 
-/* Compares RealtimePublisher and WaitFreeRealtimePublisher when the realtime thread publishes at a
- * fixed rate, as a controller would.
+/* Compares RealtimePublisher's default locking mode with its wait-free queue mode
+ * (QueueCapacity > 0) when the realtime thread publishes at a fixed rate, as a controller would.
  *
  * Reported counters:
- * - push_ns_{p50,p99,max}: duration of successful try_publish()/push() calls on the producer.
+ * - push_ns_{p50,p99,max}: duration of successful try_publish() calls on the producer.
  * - drop_percent: share of calls that returned false.
  * - lost: accepted messages that never reached publish(), even after the drain; > 0 indicates a
  *   bug.
@@ -30,7 +30,7 @@
  *
  * Thread placement flags (all off by default):
  * - --producer_cpu=N: pin the realtime producer thread to CPU N.
- * - --publisher_cpu=N: pin the publisher thread of either implementation to CPU N.
+ * - --publisher_cpu=N: pin the publisher thread of either mode to CPU N.
  * - --rt_priority=P: run the producer with SCHED_FIFO priority P. Publisher threads keep the
  *   default scheduling.
  *
@@ -70,7 +70,6 @@
 #include <realtime_tools/realtime_helpers.hpp>
 #include <realtime_tools/realtime_publisher.hpp>
 #include <realtime_tools/utils/publisher_interface.hpp>
-#include <realtime_tools/wait_free_realtime_publisher.hpp>
 
 namespace
 {
@@ -80,11 +79,13 @@ constexpr std::chrono::seconds kRunDuration{2};
 constexpr std::chrono::milliseconds kDrainTimeout{500};
 // Number of float64 values in DynamicSizeMsg; comparable in size to a JointState with ~20 joints.
 constexpr std::size_t kDynamicSizeMsgLength = 64;
+// QueueCapacity used for the queue mode benchmarks.
+constexpr std::size_t kQueueCapacity = 2;
 // Library default poll interval; it is the same for every message type.
-using AnyWaitFreePublisher = realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::BasicTypes>;
-constexpr int64_t kDefaultPollUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                     AnyWaitFreePublisher::kDefaultSleepPollDuration)
-                                     .count();
+constexpr int64_t kDefaultPollUs =
+  std::chrono::duration_cast<std::chrono::microseconds>(
+    realtime_tools::RealtimePublisher<test_msgs::msg::BasicTypes>::kDefaultSleepPollDuration)
+    .count();
 
 // Number of messages published at rate_hz over kRunDuration.
 int64_t messages_per_run(int64_t rate_hz)
@@ -233,11 +234,10 @@ void run_fixed_rate(
   int64_t wall_ns = 0;
 
   {
-    /* RealtimePublisher starts its thread in its constructor and has no way to pin it or set its
-     * scheduling. New threads copy their creator's CPU affinity and scheduling policy, so this
-     * thread first takes the publisher settings, creates the realtime publisher, then switches to
-     * the producer settings. WaitFreeRealtimePublisher is set up the same way for a fair
-     * comparison.
+    /* Both publishers start their thread in their constructor. New threads copy their creator's
+     * CPU affinity and scheduling policy, so this thread first takes the publisher settings,
+     * creates the realtime publisher, then switches to the producer settings. The publisher
+     * thread is therefore pinned before it publishes anything.
      */
     if (const auto error = configure_current_thread(config, config.publisher_cpu, 0)) {
       state.SkipWithError(error->c_str());
@@ -321,21 +321,19 @@ void benchmark_realtime_publisher(benchmark::State & state, const ThreadConfig &
 }
 
 template <class Msg>
-void benchmark_wait_free_realtime_publisher(benchmark::State & state, const ThreadConfig & config)
+void benchmark_queue_mode_realtime_publisher(benchmark::State & state, const ThreadConfig & config)
 {
   using MsgT = typename Msg::Type;
   const auto poll = std::chrono::microseconds(state.range(1));
   run_fixed_rate<Msg>(
     state, config,
     [poll](std::shared_ptr<BenchmarkPublisher<Msg>> pub) {
-      auto rt_pub = std::make_unique<realtime_tools::WaitFreeRealtimePublisher<MsgT>>(
-        std::static_pointer_cast<realtime_tools::utils::PublisherInterface<MsgT>>(pub), poll);
-      // Inherits CPU pinning and SCHED_OTHER from the calling thread, as RealtimePublisher's
-      // thread does; see run_fixed_rate.
-      rt_pub->start();
+      auto rt_pub = std::make_unique<realtime_tools::RealtimePublisher<MsgT, kQueueCapacity>>(
+        std::static_pointer_cast<realtime_tools::utils::PublisherInterface<MsgT>>(pub));
+      rt_pub->set_sleep_poll_duration(poll);
       return rt_pub;
     },
-    [](auto & rt_pub, const MsgT & msg) { return rt_pub.push(msg); });
+    [](auto & rt_pub, const MsgT & msg) { return rt_pub.try_publish(msg); });
 }
 
 template <class Msg>
@@ -358,8 +356,8 @@ void register_benchmarks(const ThreadConfig & config)
 
     for (const auto poll : polls_us) {
       benchmark::RegisterBenchmark(
-        (std::string("WaitFreeRealtimePublisher/") + Msg::name).c_str(),
-        benchmark_wait_free_realtime_publisher<Msg>, config)
+        (std::string("RealtimePublisherQueueMode/") + Msg::name).c_str(),
+        benchmark_queue_mode_realtime_publisher<Msg>, config)
         ->ArgNames({"rate_hz", "poll_us"})
         ->Args({rate, poll})
         ->Iterations(iterations)
@@ -414,7 +412,7 @@ private:
     int precision;  // -1 picks precision from magnitude.
   };
 
-  static constexpr int kLabelWidth = 28;
+  static constexpr int kLabelWidth = 31;
   static constexpr int kValueWidth = 11;
   // Max values are left out: they are dominated by single outliers and vary across machines.
   static constexpr Column kColumns[] = {
@@ -481,7 +479,7 @@ private:
       baseline_push_p99_ = push_p99;
     } else {
       const auto poll_us = arg_value(run.run_name.args, "poll_us");
-      label = "WaitFree poll=" + std::to_string(poll_us) + "us";
+      label = "QueueMode poll=" + std::to_string(poll_us) + "us";
       if (poll_us == kDefaultPollUs) {
         label += " (default)";
       }

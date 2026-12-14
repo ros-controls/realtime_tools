@@ -104,10 +104,10 @@ if(BUILD_TESTING)
                   test/realtime_publisher_tests.cpp)
   target_link_libraries(realtime_publisher_tests realtime_tools ${test_msgs_TARGETS})
 
-  ament_add_gmock(wait_free_publisher_test
-                  test/wait_free_publisher_test.test
-                  test/wait_free_publisher_test.cpp)
-  target_link_libraries(wait_free_publisher_test realtime_tools ${test_msgs_TARGETS})
+  ament_add_gmock(realtime_publisher_queue_mode_tests
+                  test/realtime_publisher_queue_mode.test
+                  test/realtime_publisher_queue_mode_tests.cpp)
+  target_link_libraries(realtime_publisher_queue_mode_tests realtime_tools ${test_msgs_TARGETS})
 
   ament_add_gmock(realtime_server_goal_handle_tests
                   test/realtime_server_goal_handle.test

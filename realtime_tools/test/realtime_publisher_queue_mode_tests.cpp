@@ -23,19 +23,23 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <vector>
 
 #include <test_msgs/msg/empty.hpp>
 
 #include "rclcpp/node.hpp"
 
+#include <realtime_tools/realtime_publisher.hpp>
 #include <realtime_tools/utils/publisher_interface.hpp>
-#include <realtime_tools/wait_free_realtime_publisher.hpp>
 
-class MockPublisher : public realtime_tools::utils::PublisherInterface<test_msgs::msg::Empty>
+using EmptyMsg = test_msgs::msg::Empty;
+
+template <std::size_t QueueCapacity>
+using QueuedPublisher = realtime_tools::RealtimePublisher<EmptyMsg, QueueCapacity>;
+
+class MockPublisher : public realtime_tools::utils::PublisherInterface<EmptyMsg>
 {
 public:
-  MOCK_METHOD(void, publish, (const test_msgs::msg::Empty & msg), (override));
+  MOCK_METHOD(void, publish, (const EmptyMsg & msg), (override));
 };
 
 class PublishTest : public ::testing::TestWithParam<int>
@@ -45,7 +49,7 @@ class PublishTest : public ::testing::TestWithParam<int>
 TEST_P(PublishTest, PushAndPublish)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  test_msgs::msg::Empty msg;
+  EmptyMsg msg;
 
   const int expected_publish_calls = GetParam();
 
@@ -62,27 +66,24 @@ TEST_P(PublishTest, PushAndPublish)
       publish_cv.notify_one();
     }));
 
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty, 1> rt_pub(mock_publisher_ptr);
-  rt_pub.start();
+  QueuedPublisher<1> rt_pub(mock_publisher_ptr);
 
   for (int i = 0; i < expected_publish_calls; ++i) {
-    ASSERT_TRUE(rt_pub.push(msg));
+    ASSERT_TRUE(rt_pub.try_publish(msg));
     // The predicate handles a publish that happens before we start waiting.
     std::unique_lock<std::mutex> lock(mtx);
     publish_cv.wait(lock, [&publish_count, i]() { return publish_count > i; });
   }
 
   std::cout << "All expected publish calls received: " << publish_count << std::endl;
-
-  rt_pub.stop();
 }
 
-INSTANTIATE_TEST_SUITE_P(WaitFreeRealtimePublisherTests, PublishTest, ::testing::Values(1, 5, 10));
+INSTANTIATE_TEST_SUITE_P(RealtimePublisherQueueModeTests, PublishTest, ::testing::Values(1, 5, 10));
 
-TEST(WaitFreeRealtimePublisherTests, PushCapacity)
+TEST(RealtimePublisherQueueModeTests, PushCapacity)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  test_msgs::msg::Empty msg;
+  EmptyMsg msg;
 
   static constexpr int kExpectedPublishCalls = 7;
 
@@ -101,12 +102,10 @@ TEST(WaitFreeRealtimePublisherTests, PushCapacity)
       }
     }));
 
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty, kExpectedPublishCalls> rt_pub(
-    mock_publisher_ptr);
-  rt_pub.start();
+  QueuedPublisher<kExpectedPublishCalls> rt_pub(mock_publisher_ptr);
 
   for (int i = 0; i < kExpectedPublishCalls; ++i) {
-    ASSERT_TRUE(rt_pub.push(msg));
+    ASSERT_TRUE(rt_pub.try_publish(msg));
   }
 
   // block until called
@@ -116,80 +115,66 @@ TEST(WaitFreeRealtimePublisherTests, PushCapacity)
   }
 
   std::cout << "All expected publish calls received: " << publish_count << std::endl;
-
-  rt_pub.stop();
 }
 
-TEST(WaitFreeRealtimePublisherTests, Constructor)
+TEST(RealtimePublisherQueueModeTests, Constructor)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
+  QueuedPublisher<2> rt_pub(mock_publisher_ptr);
 
-  // Should not be running after construction
-  EXPECT_FALSE(rt_pub.running());
+  // The publishing thread starts on construction
+  EXPECT_TRUE(rt_pub.get_thread().joinable());
+  EXPECT_TRUE(rt_pub.can_publish());
 }
 
-TEST(WaitFreeRealtimePublisherTests, Destructor)
+TEST(RealtimePublisherQueueModeTests, FullQueueRejectsMessages)
 {
+  static constexpr std::size_t kCapacity = 2;
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
-  // Should destruct without blocking
-}
+  EmptyMsg msg;
 
-TEST(WaitFreeRealtimePublisherTests, Start)
-{
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
+  // The first publish blocks until released, so later messages stay queued.
+  std::mutex mtx;
+  std::condition_variable cv;
+  bool publishing = false;
+  bool release = false;
+  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_))
+    .Times(1)
+    .WillOnce(testing::InvokeWithoutArgs([&]() {
+      std::unique_lock<std::mutex> lock(mtx);
+      publishing = true;
+      cv.notify_all();
+      cv.wait(lock, [&release]() { return release; });
+    }));
 
-  // Call once
-  rt_pub.start();
-  EXPECT_TRUE(rt_pub.running());
+  {
+    QueuedPublisher<kCapacity> rt_pub(mock_publisher_ptr);
+    ASSERT_TRUE(rt_pub.try_publish(msg));
+    {
+      std::unique_lock<std::mutex> lock(mtx);
+      cv.wait(lock, [&publishing]() { return publishing; });
+    }
+    for (std::size_t i = 0; i < kCapacity; ++i) {
+      ASSERT_TRUE(rt_pub.can_publish());
+      ASSERT_TRUE(rt_pub.try_publish(msg));
+    }
+    EXPECT_FALSE(rt_pub.can_publish());
+    EXPECT_FALSE(rt_pub.try_publish(msg));
 
-  // Subsequent calls should have no effect
-  rt_pub.start();
-  EXPECT_TRUE(rt_pub.running());
-}
-
-// Needs realtime privileges, so it is only compiled.
-TEST(DISABLED_WaitFreeRealtimePublisherTests, RealtimeStart)
-{
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
-
-  int thread_priority = 10;
-  std::vector<int> cpu_affinity = {0};
-
-  // Call once
-  rt_pub.start(thread_priority, cpu_affinity);
-}
-
-TEST(WaitFreeRealtimePublisherTests, StopDiscardsPendingMessages)
-{
-  auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_)).Times(0);
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
-  test_msgs::msg::Empty msg;
-
-  // Not started, so nothing is published and the queue fills up.
-  int accepted = 0;
-  while (rt_pub.push(msg)) {
-    ++accepted;
+    // Messages still queued after stop() are discarded, so publish is only called once.
+    rt_pub.stop();
+    {
+      std::lock_guard<std::mutex> lock(mtx);
+      release = true;
+    }
+    cv.notify_all();
   }
-  ASSERT_GT(accepted, 0);
-
-  rt_pub.stop();
-
-  int accepted_after_stop = 0;
-  while (rt_pub.push(msg)) {
-    ++accepted_after_stop;
-  }
-  EXPECT_EQ(accepted_after_stop, accepted);
 }
 
-TEST(WaitFreeRealtimePublisherTests, PublishExceptionDoesNotStopThread)
+TEST(RealtimePublisherQueueModeTests, PublishExceptionDoesNotStopThread)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  test_msgs::msg::Empty msg;
+  EmptyMsg msg;
 
   std::mutex mtx;
   std::condition_variable test_cv;
@@ -203,48 +188,35 @@ TEST(WaitFreeRealtimePublisherTests, PublishExceptionDoesNotStopThread)
       test_cv.notify_one();
     }));
 
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
-  rt_pub.start();
-  ASSERT_TRUE(rt_pub.push(msg));
-  ASSERT_TRUE(rt_pub.push(msg));
+  QueuedPublisher<2> rt_pub(mock_publisher_ptr);
+  ASSERT_TRUE(rt_pub.try_publish(msg));
+  ASSERT_TRUE(rt_pub.try_publish(msg));
 
   std::unique_lock<std::mutex> lock(mtx);
   EXPECT_TRUE(
     test_cv.wait_for(lock, std::chrono::seconds(5), [&published]() { return published; }));
 }
 
-TEST(WaitFreeRealtimePublisherTests, Stop)
+TEST(RealtimePublisherQueueModeTests, Stop)
 {
   auto mock_publisher_ptr = std::make_shared<MockPublisher>();
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(mock_publisher_ptr);
+  QueuedPublisher<2> rt_pub(mock_publisher_ptr);
 
-  // Empty call should be ok
   rt_pub.stop();
-  EXPECT_FALSE(rt_pub.running());
-
-  // Call once
-  rt_pub.start();
-
-  // Regular stop should also be ok
-  rt_pub.stop();
-  EXPECT_FALSE(rt_pub.running());
-
   // Subsequent calls should have no effect
   rt_pub.stop();
-  EXPECT_FALSE(rt_pub.running());
 }
 
-TEST(WaitFreeRealtimePublisherTests, ROSPublisher)
+TEST(RealtimePublisherQueueModeTests, ROSPublisher)
 {
   rclcpp::init(0, nullptr);
-  auto node = std::make_shared<rclcpp::Node>("construct_move_destruct");
+  auto node = std::make_shared<rclcpp::Node>("queue_mode_publisher");
   rclcpp::QoS qos(10);
   qos.reliable().transient_local();
-  auto pub = node->create_publisher<test_msgs::msg::Empty>("~/rt_publish", qos);
-  realtime_tools::WaitFreeRealtimePublisher<test_msgs::msg::Empty> rt_pub(pub);
+  QueuedPublisher<2> rt_pub(node, "~/rt_publish", qos);
 
-  rt_pub.start();
-  EXPECT_TRUE(rt_pub.running());
+  EXPECT_TRUE(rt_pub.get_thread().joinable());
+  EXPECT_TRUE(rt_pub.try_publish(EmptyMsg()));
 
   rclcpp::shutdown();
 }

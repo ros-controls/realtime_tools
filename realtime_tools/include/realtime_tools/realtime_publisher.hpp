@@ -32,29 +32,51 @@
  * you can call publish in realtime and a separate (non-realtime)
  * thread will ensure that the message gets published over ROS.
  *
+ * With a QueueCapacity > 0, the realtime side is wait-free instead: messages go through
+ * lock-free queues and the publishing thread polls for them.
+ *
  * Author: Stuart Glaser
  */
 #ifndef REALTIME_TOOLS__REALTIME_PUBLISHER_HPP_
 #define REALTIME_TOOLS__REALTIME_PUBLISHER_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "rclcpp/create_publisher.hpp"
+#include "rclcpp/logging.hpp"
 #include "rclcpp/publisher.hpp"
+#include "realtime_tools/lock_free_queue.hpp"
 #include "realtime_tools/utils/publisher_interface.hpp"
 
 namespace realtime_tools
 {
-template <class MessageT>
+/**
+ * \brief Publishes ROS messages from a realtime thread via a separate non-realtime thread.
+ *
+ * \tparam MessageT the ROS message type to publish
+ * \tparam QueueCapacity 0 (default) hands messages over through a single slot guarded by a
+ * mutex and wakes the publishing thread with a condition variable. A value > 0 selects the
+ * wait-free queue mode: try_publish() copies into one of QueueCapacity + 1 reused slots
+ * without locks or syscalls, and the publishing thread polls for messages (see
+ * set_sleep_poll_duration()). Up to QueueCapacity messages can wait while another one is
+ * being published.
+ */
+template <class MessageT, std::size_t QueueCapacity = 0>
 class RealtimePublisher
 {
+  static constexpr bool kQueueMode = QueueCapacity > 0;
+
 public:
   /// Provide various typedefs to resemble the rclcpp::Publisher type
   using PublisherType = rclcpp::Publisher<MessageT>;
@@ -63,7 +85,10 @@ public:
   using PublishedType = typename rclcpp::TypeAdapter<MessageT>::custom_type;
   using ROSMessageType = typename rclcpp::TypeAdapter<MessageT>::ros_message_type;
 
-  RCLCPP_SMART_PTR_DEFINITIONS(RealtimePublisher<MessageT>)
+  RCLCPP_SMART_PTR_DEFINITIONS(RealtimePublisher)
+
+  /// Default for set_sleep_poll_duration(), about Linux's default timer slack.
+  static constexpr std::chrono::microseconds kDefaultSleepPollDuration{50};
 
   /**
    * \brief Constructor for the realtime publisher that creates the publisher internally
@@ -135,7 +160,8 @@ public:
    *
    * Signals the publishing thread to exit by setting keep_running_ to false
    * and notifying the condition variable. This allows the publishing loop
-   * to break out of its wait state and exit cleanly.
+   * to break out of its wait state and exit cleanly. In queue mode, messages that have not
+   * been published yet are discarded.
    */
   void stop()
   {
@@ -148,12 +174,20 @@ public:
 
   /**
    * \brief Check if the realtime publisher is in a state to publish messages
+   *
+   * In queue mode, this means a slot is free. Only call it from the thread that calls
+   * try_publish().
+   *
    * \return true if the publisher is in a state to publish messages
   */
   bool can_publish() const
   {
-    std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
-    return can_publish(lock);
+    if constexpr (kQueueMode) {
+      return !queue_.available_slots.empty();
+    } else {
+      std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
+      return can_publish(lock);
+    }
   }
 
   /**
@@ -162,22 +196,35 @@ public:
    * This method attempts to publish the given message if the publisher is in a state to do so.
    * It uses a try_lock to avoid blocking if the mutex is already held by another thread.
    *
+   * In queue mode, it copies the message into a free slot without locks or syscalls, and fails
+   * if all slots are taken. The copy only allocates if the message is larger than any message
+   * previously stored in that slot. Only call it from one thread.
+   *
    * \param [in] msg The message to publish
    * \return true if the message was successfully published, false otherwise
    */
   bool try_publish(const MessageT & msg)
   {
-    std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
-    if (can_publish(lock)) {
-      {
-        std::unique_lock<std::mutex> scoped_lock(std::move(lock));
-        msg_ = msg;
-        turn_.store(State::NON_REALTIME, std::memory_order_release);
+    if constexpr (kQueueMode) {
+      std::size_t slot;
+      if (!queue_.available_slots.pop(slot)) {
+        return false;
       }
-      updated_cond_.notify_one();  // Notify the publishing thread
-      return true;
+      queue_.msg_buffer[slot] = msg;
+      return queue_.pending_slots.push(slot);
+    } else {
+      std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
+      if (can_publish(lock)) {
+        {
+          std::unique_lock<std::mutex> scoped_lock(std::move(lock));
+          msg_ = msg;
+          turn_.store(State::NON_REALTIME, std::memory_order_release);
+        }
+        updated_cond_.notify_one();  // Notify the publishing thread
+        return true;
+      }
+      return false;
     }
-    return false;
   }
 
   /**
@@ -195,14 +242,35 @@ public:
   const std::thread & get_thread() const { return thread_; }
 
   /**
-   * \brief Get the mutex protecting the stored message.
+   * \brief Get the mutex protecting the stored message. Not available in queue mode.
    */
-  std::mutex & get_mutex() { return msg_mutex_; }
+  template <std::size_t C = QueueCapacity, typename = std::enable_if_t<C == 0>>
+  std::mutex & get_mutex()
+  {
+    return msg_mutex_;
+  }
 
   /**
-   * \brief Get the mutex protecting the stored message.
+   * \brief Get the mutex protecting the stored message. Not available in queue mode.
    */
-  const std::mutex & get_mutex() const { return msg_mutex_; }
+  template <std::size_t C = QueueCapacity, typename = std::enable_if_t<C == 0>>
+  const std::mutex & get_mutex() const
+  {
+    return msg_mutex_;
+  }
+
+  /**
+   * \brief Set how long the publishing thread sleeps when no message is queued. Queue mode only.
+   *
+   * Shorter sleeps lower delivery latency but use more CPU. Linux extends sleeps of SCHED_OTHER
+   * threads by up to ~50 us (timer slack), but not those of SCHED_FIFO threads, so very short
+   * sleeps cost much more CPU when the publishing thread runs with a realtime priority.
+   */
+  template <std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
+  void set_sleep_poll_duration(std::chrono::nanoseconds duration)
+  {
+    queue_.sleep_poll_duration.store(duration, std::memory_order_relaxed);
+  }
 
 private:
   template <typename PublisherCreator>
@@ -213,7 +281,15 @@ private:
     keep_running_ = true;
     turn_ = State::LOOP_NOT_STARTED;
 
-    thread_ = std::thread(&RealtimePublisher::publishingLoop, this);
+    if constexpr (kQueueMode) {
+      for (std::size_t i = 0; i < kNumSlots; ++i) {
+        // Cannot fail: the queue holds every slot.
+        static_cast<void>(queue_.available_slots.push(i));
+      }
+      thread_ = std::thread(&RealtimePublisher::queuePublishingLoop, this);
+    } else {
+      thread_ = std::thread(&RealtimePublisher::publishingLoop, this);
+    }
 
     // Wait for the thread to be ready before proceeding
     // This is important to ensure that the thread is properly initialized and ready to handle
@@ -285,6 +361,56 @@ private:
     is_running_ = false;
   }
 
+  /**
+   * \brief Publishing loop for queue mode (runs in separate thread)
+   *
+   * Publishes pending slots in order and makes them available to the realtime thread again.
+   * When none are pending, it sleeps for the configured poll duration.
+   */
+  void queuePublishingLoop()
+  {
+    is_running_ = true;
+    turn_.store(State::REALTIME, std::memory_order_release);
+
+    std::size_t slot;
+    while (keep_running_) {
+      if (!queue_.pending_slots.pop(slot)) {
+        std::this_thread::sleep_for(queue_.sleep_poll_duration.load(std::memory_order_relaxed));
+        continue;
+      }
+
+      try {
+        publisher_->publish(queue_.msg_buffer[slot]);
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR(
+          rclcpp::get_logger("realtime_tools"), "Failed to publish message: %s", e.what());
+      }
+      // Cannot fail: the queue holds every slot.
+      static_cast<void>(queue_.available_slots.push(slot));
+    }
+    is_running_ = false;
+  }
+
+  /// QueueCapacity queued messages plus the one being published
+  static constexpr std::size_t kNumSlots = QueueCapacity + 1;
+
+  /// Queue mode state. Slot indices circulate between the two queues; messages stay in place.
+  struct QueueState
+  {
+    /// Message storage, reused so that copies into it do not reallocate
+    std::array<MessageT, kNumSlots> msg_buffer;
+    /// Slots the realtime thread may write (publishing thread -> realtime thread)
+    LockFreeSPSCQueue<std::size_t, kNumSlots> available_slots;
+    /// Slots waiting to be published, in order (realtime thread -> publishing thread)
+    LockFreeSPSCQueue<std::size_t, kNumSlots> pending_slots;
+    std::atomic<std::chrono::nanoseconds> sleep_poll_duration{kDefaultSleepPollDuration};
+  };
+  struct NoQueueState
+  {
+  };
+
+  std::conditional_t<kQueueMode, QueueState, NoQueueState> queue_;
+
   std::shared_ptr<utils::PublisherInterface<MessageT>> publisher_;
   std::atomic<bool> is_running_;
   std::atomic<bool> keep_running_;
@@ -300,8 +426,8 @@ private:
   std::atomic<State> turn_;  // Who's turn is it to use msg_?
 };
 
-template <class MessageT>
-using RealtimePublisherSharedPtr = std::shared_ptr<RealtimePublisher<MessageT>>;
+template <class MessageT, std::size_t QueueCapacity = 0>
+using RealtimePublisherSharedPtr = std::shared_ptr<RealtimePublisher<MessageT, QueueCapacity>>;
 
 }  // namespace realtime_tools
 #endif  // REALTIME_TOOLS__REALTIME_PUBLISHER_HPP_
