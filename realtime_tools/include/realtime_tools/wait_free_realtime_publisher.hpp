@@ -224,26 +224,26 @@ private:
 
       // The publishing thread applies its own settings before it starts publishing, and
       // reports back whether they succeeded.
-      std::promise<std::pair<bool, std::string>> settings_promise;
-      auto settings_result = settings_promise.get_future();
+      std::promise<std::pair<bool, std::string>> promise;
+      auto settings_result = promise.get_future();
 
-      thread_ = std::thread([this, thread_priority, cpu_affinity,
-                             settings_promise = std::move(settings_promise)]() mutable {
-        if (!cpu_affinity.empty()) {
-          auto affinity_result = set_current_thread_affinity(cpu_affinity);
-          if (!affinity_result.first) {
-            settings_promise.set_value(affinity_result);
+      thread_ = std::thread(
+        [this, thread_priority, cpu_affinity, settings_promise = std::move(promise)]() mutable {
+          if (!cpu_affinity.empty()) {
+            auto affinity_result = set_current_thread_affinity(cpu_affinity);
+            if (!affinity_result.first) {
+              settings_promise.set_value(affinity_result);
+              return;
+            }
+          }
+          if (thread_priority > 0 && !configure_sched_fifo(thread_priority)) {
+            settings_promise.set_value(
+              {false, "Failed to set SCHED_FIFO with priority " + std::to_string(thread_priority)});
             return;
           }
-        }
-        if (thread_priority > 0 && !configure_sched_fifo(thread_priority)) {
-          settings_promise.set_value(
-            {false, "Failed to set SCHED_FIFO with priority " + std::to_string(thread_priority)});
-          return;
-        }
-        settings_promise.set_value({true, "Thread started."});
-        publishing_loop();
-      });
+          settings_promise.set_value({true, "Thread started."});
+          publishing_loop();
+        });
 
       auto result = settings_result.get();
       if (!result.first) {

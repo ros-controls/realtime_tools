@@ -56,7 +56,7 @@ TEST_P(PublishTest, PushAndPublish)
 
   EXPECT_CALL(*mock_publisher_ptr, publish(testing::Eq(msg)))
     .Times(testing::Exactly(expected_publish_calls))
-    .WillRepeatedly(testing::Invoke([&]() {
+    .WillRepeatedly(testing::InvokeWithoutArgs([&]() {
       std::lock_guard<std::mutex> lock(mtx);
       publish_count++;
       publish_cv.notify_one();
@@ -93,7 +93,7 @@ TEST(WaitFreeRealtimePublisherTests, PushCapacity)
 
   EXPECT_CALL(*mock_publisher_ptr, publish(testing::Eq(msg)))
     .Times(testing::Exactly(kExpectedPublishCalls))
-    .WillRepeatedly(testing::Invoke([&]() {
+    .WillRepeatedly(testing::InvokeWithoutArgs([&]() {
       std::unique_lock<std::mutex> lock(mtx);
       publish_count++;
       if (publish_count >= kExpectedPublishCalls) {
@@ -197,7 +197,7 @@ TEST(WaitFreeRealtimePublisherTests, PublishExceptionDoesNotStopThread)
 
   EXPECT_CALL(*mock_publisher_ptr, publish(testing::_))
     .WillOnce(testing::Throw(std::runtime_error("publish failed")))
-    .WillOnce(testing::Invoke([&]() {
+    .WillOnce(testing::InvokeWithoutArgs([&]() {
       std::lock_guard<std::mutex> lock(mtx);
       published = true;
       test_cv.notify_one();
