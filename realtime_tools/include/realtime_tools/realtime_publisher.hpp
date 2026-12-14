@@ -71,7 +71,7 @@ namespace detail
 template <class MessageT, std::size_t QueueCapacity, class PublisherT>
 class RealtimePublisherImpl
 {
-  static constexpr bool kQueueMode = QueueCapacity > 0;
+  static constexpr bool kWaitFreeMode = QueueCapacity > 0;
 
 public:
   /// Provide various typedefs to resemble the rclcpp::Publisher type
@@ -81,7 +81,7 @@ public:
   using PublishedType = typename rclcpp::TypeAdapter<MessageT>::custom_type;
   using ROSMessageType = typename rclcpp::TypeAdapter<MessageT>::ros_message_type;
 
-  /// Default queue-mode poll sleep, about Linux's default timer slack.
+  /// Default wait-free mode poll sleep, about Linux's default timer slack.
   static constexpr std::chrono::microseconds kDefaultSleepPollDuration{50};
 
   /// Wraps publisher and starts the publishing thread.
@@ -90,7 +90,7 @@ public:
     initialize(std::move(publisher));
   }
 
-  /// Queue-mode constructor that also sets the poll sleep; see RealtimePublisher.
+  /// Wait-free mode constructor that also sets the poll sleep; see RealtimePublisher.
   template <std::size_t C = QueueCapacity, typename = std::enable_if_t<(C > 0)>>
   RealtimePublisherImpl(
     std::shared_ptr<PublisherT> publisher, std::chrono::nanoseconds sleep_poll_duration)
@@ -118,7 +118,7 @@ public:
    *
    * Signals the publishing thread to exit by setting keep_running_ to false
    * and notifying the condition variable. This allows the publishing loop
-   * to break out of its wait state and exit cleanly. In queue mode, messages that have not
+   * to break out of its wait state and exit cleanly. In wait-free mode, messages that have not
    * been published yet are discarded.
    */
   void stop()
@@ -133,14 +133,14 @@ public:
   /**
    * \brief Check if the realtime publisher is in a state to publish messages
    *
-   * In queue mode, this means a slot is free. Only call it from the thread that calls
+   * In wait-free mode, this means a slot is free. Only call it from the thread that calls
    * try_publish().
    *
    * \return true if the publisher is in a state to publish messages
   */
   bool can_publish() const
   {
-    if constexpr (kQueueMode) {
+    if constexpr (kWaitFreeMode) {
       return !queue_.available_slots.empty();
     } else {
       std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
@@ -154,16 +154,16 @@ public:
    * This method attempts to publish the given message if the publisher is in a state to do so.
    * It uses a try_lock to avoid blocking if the mutex is already held by another thread.
    *
-   * In queue mode, it copies the message into a free slot without locks or syscalls, and fails
-   * if all slots are taken. The copy only allocates if the message is larger than any message
-   * previously stored in that slot. Only call it from one thread.
+   * In wait-free mode, it copies the message into a free slot without locks or syscalls, and fails
+   * if all slots are taken. It is wait-free only while that copy does not allocate, i.e. once the
+   * slot has held a message at least this large (see the docs). Only call it from one thread.
    *
    * \param [in] msg The message to publish
    * \return true if the message was successfully published, false otherwise
    */
   bool try_publish(const MessageT & msg)
   {
-    if constexpr (kQueueMode) {
+    if constexpr (kWaitFreeMode) {
       std::size_t slot;
       if (!queue_.available_slots.pop(slot)) {
         return false;
@@ -200,7 +200,7 @@ public:
   const std::thread & get_thread() const { return thread_; }
 
   /**
-   * \brief Get the mutex protecting the stored message. Not available in queue mode.
+   * \brief Get the mutex protecting the stored message. Not available in wait-free mode.
    */
   template <std::size_t C = QueueCapacity, typename = std::enable_if_t<C == 0>>
   std::mutex & get_mutex()
@@ -209,7 +209,7 @@ public:
   }
 
   /**
-   * \brief Get the mutex protecting the stored message. Not available in queue mode.
+   * \brief Get the mutex protecting the stored message. Not available in wait-free mode.
    */
   template <std::size_t C = QueueCapacity, typename = std::enable_if_t<C == 0>>
   const std::mutex & get_mutex() const
@@ -227,13 +227,13 @@ private:
     keep_running_ = true;
     turn_ = State::LOOP_NOT_STARTED;
 
-    if constexpr (kQueueMode) {
+    if constexpr (kWaitFreeMode) {
       queue_.sleep_poll_duration = sleep_poll_duration;
       for (std::size_t i = 0; i < kNumSlots; ++i) {
         // Cannot fail: the queue holds every slot.
         static_cast<void>(queue_.available_slots.push(i));
       }
-      thread_ = std::thread(&RealtimePublisherImpl::queuePublishingLoop, this);
+      thread_ = std::thread(&RealtimePublisherImpl::waitFreePublishingLoop, this);
     } else {
       thread_ = std::thread(&RealtimePublisherImpl::publishingLoop, this);
     }
@@ -298,12 +298,12 @@ private:
   }
 
   /**
-   * \brief Publishing loop for queue mode (runs in separate thread)
+   * \brief Publishing loop for wait-free mode (runs in separate thread)
    *
    * Publishes pending slots in order and makes them available to the realtime thread again.
    * When none are pending, it sleeps for the configured poll duration.
    */
-  void queuePublishingLoop()
+  void waitFreePublishingLoop()
   {
     is_running_ = true;
     turn_.store(State::REALTIME, std::memory_order_release);
@@ -330,7 +330,7 @@ private:
   /// QueueCapacity queued messages plus the one being published
   static constexpr std::size_t kNumSlots = QueueCapacity + 1;
 
-  /// Queue mode state. Slot indices circulate between the two queues; messages stay in place.
+  /// Wait-free mode state. Slot indices circulate between the two queues; messages stay in place.
   struct QueueState
   {
     /// Message storage, reused so that copies into it do not reallocate
@@ -346,7 +346,7 @@ private:
   {
   };
 
-  std::conditional_t<kQueueMode, QueueState, NoQueueState> queue_;
+  std::conditional_t<kWaitFreeMode, QueueState, NoQueueState> queue_;
 
   std::shared_ptr<PublisherT> publisher_;
   std::atomic<bool> is_running_;
@@ -370,7 +370,7 @@ private:
  * \tparam MessageT the ROS message type to publish
  * \tparam QueueCapacity 0 (default) hands messages over through a single slot guarded by a
  * mutex and wakes the publishing thread with a condition variable. A value > 0 selects the
- * wait-free queue mode: try_publish() copies into one of QueueCapacity + 1 reused slots
+ * wait-free mode: try_publish() copies into one of QueueCapacity + 1 reused slots
  * without locks or syscalls, and the publishing thread polls for messages, sleeping for a
  * duration fixed at construction. Up to QueueCapacity messages can wait while another one is
  * being published.
@@ -405,7 +405,7 @@ public:
   }
 
   /**
-   * \brief Queue-mode constructor that creates the publisher internally and sets the poll sleep
+   * \brief Wait-free mode constructor that creates the publisher internally and sets the poll sleep
    *
    * \param sleep_poll_duration how long the publishing thread sleeps when no message is queued
    *

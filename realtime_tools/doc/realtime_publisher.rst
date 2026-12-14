@@ -38,9 +38,11 @@ The ``realtime_tools::RealtimePublisher`` allows users that write C++ ros2_contr
     state_publisher_->try_publish(some_msg_);
   }
 
-Wait-free queue mode
+Wait-free mode
 ~~~~~~~~~~~~~~~~~~~~
-``try_publish()`` takes a mutex (``try_lock``) and wakes the publishing thread through a condition variable, which usually costs a syscall on the realtime thread. Setting the second template argument ``QueueCapacity`` to a value greater than 0 switches to a wait-free mode instead: ``try_publish()`` copies the message into a preallocated slot of a lock-free single-producer single-consumer queue, without locks or syscalls. If no slot is free, the message is dropped and ``try_publish()`` returns ``false``. Slots are reused, so after each slot has held a message of the current size, publishing does not allocate.
+``try_publish()`` takes a mutex (``try_lock``) and wakes the publishing thread through a condition variable, which usually costs a syscall on the realtime thread. Setting the second template argument ``QueueCapacity`` to a value greater than 0 switches to a wait-free mode instead: ``try_publish()`` copies the message into a preallocated slot of a lock-free single-producer single-consumer queue, without locks or syscalls. If no slot is free, the message is dropped and ``try_publish()`` returns ``false``.
+
+The guarantee holds only while copying the message does not allocate, because the allocator may take a lock. Slots are reused and keep their capacity, so a message with only fixed-size fields never allocates, and one with strings or sequences stops allocating once each of the ``QueueCapacity + 1`` slots has held a message at least as large. Messages that grow past that size allocate again, and sequences of strings or nested messages that shrink and grow free and reallocate their elements.
 
 .. code-block:: cpp
 

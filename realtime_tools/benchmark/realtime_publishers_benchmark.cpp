@@ -14,7 +14,7 @@
 
 // Author: Brian Jin
 
-/* Compares RealtimePublisher's default locking mode with its wait-free queue mode
+/* Compares RealtimePublisher's default locking mode with its wait-free mode
  * (QueueCapacity > 0) when the realtime thread publishes at a fixed rate, as a controller would.
  *
  * Reported counters:
@@ -78,7 +78,7 @@ constexpr std::chrono::seconds kRunDuration{2};
 constexpr std::chrono::milliseconds kDrainTimeout{500};
 // DynamicSizeMsg mimics a sensor_msgs/JointState with this many joints.
 constexpr std::size_t kNumJoints = 20;
-// QueueCapacity used for the queue mode benchmarks.
+// QueueCapacity used for the wait-free mode benchmarks.
 constexpr std::size_t kQueueCapacity = 2;
 // Library default poll interval; it is the same for every message type.
 constexpr int64_t kDefaultPollUs =
@@ -325,7 +325,7 @@ void benchmark_realtime_publisher(benchmark::State & state, const ThreadConfig &
 }
 
 template <class Msg>
-void benchmark_queue_mode_realtime_publisher(benchmark::State & state, const ThreadConfig & config)
+void benchmark_wait_free_realtime_publisher(benchmark::State & state, const ThreadConfig & config)
 {
   using MsgT = typename Msg::Type;
   const auto poll = std::chrono::microseconds(state.range(1));
@@ -358,8 +358,8 @@ void register_benchmarks(const ThreadConfig & config)
 
     for (const auto poll : polls_us) {
       benchmark::RegisterBenchmark(
-        (std::string("RealtimePublisherQueueMode/") + Msg::name).c_str(),
-        benchmark_queue_mode_realtime_publisher<Msg>, config)
+        (std::string("RealtimePublisherWaitFree/") + Msg::name).c_str(),
+        benchmark_wait_free_realtime_publisher<Msg>, config)
         ->ArgNames({"rate_hz", "poll_us"})
         ->Args({rate, poll})
         ->Iterations(iterations)
@@ -481,7 +481,7 @@ private:
       baseline_push_p99_ = push_p99;
     } else {
       const auto poll_us = arg_value(run.run_name.args, "poll_us");
-      label = "QueueMode poll=" + std::to_string(poll_us) + "us";
+      label = "WaitFree poll=" + std::to_string(poll_us) + "us";
       if (poll_us == kDefaultPollUs) {
         label += " (default)";
       }

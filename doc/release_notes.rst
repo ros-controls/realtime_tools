@@ -15,7 +15,7 @@ LockFreeQueue
 
 RealtimePublisher
 *******************************
-* Added a wait-free queue mode, selected with a second template argument ``QueueCapacity > 0``. Added a benchmark comparing both modes (`#461 <https://github.com/ros-controls/realtime_tools/pull/461>`__).
+* Added a wait-free mode, selected with a second template argument ``QueueCapacity > 0``. Added a benchmark comparing both modes (`#461 <https://github.com/ros-controls/realtime_tools/pull/461>`__).
 
 RealtimeTripleBuffer
 *******************************
