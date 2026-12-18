@@ -99,3 +99,54 @@ TEST(thread_priority, set_current_thread_affinity_valid)
   const int count = static_cast<int>(realtime_tools::get_number_of_available_processors());
   EXPECT_TRUE(realtime_tools::set_current_thread_affinity({0, count - 1}).first);
 }
+
+TEST(thread_priority, parse_cpu_list)
+{
+  using realtime_tools::parse_cpu_list;
+  EXPECT_THAT(parse_cpu_list(""), ::testing::IsEmpty());
+  EXPECT_THAT(parse_cpu_list("(null)"), ::testing::IsEmpty());
+  EXPECT_THAT(parse_cpu_list("3"), ::testing::ElementsAre(3));
+  EXPECT_THAT(parse_cpu_list("0-3,8,10-11\n"), ::testing::ElementsAre(0, 1, 2, 3, 8, 10, 11));
+  EXPECT_THAT(parse_cpu_list("2-3,3,1"), ::testing::ElementsAre(1, 2, 3));
+  EXPECT_THAT(parse_cpu_list("a,4-,-2,5"), ::testing::ElementsAre(5));
+}
+
+TEST(thread_priority, get_isolated_cpus_are_online)
+{
+  const auto number_of_cores = realtime_tools::get_number_of_available_processors();
+  for (const int cpu : realtime_tools::get_isolated_cpus()) {
+    EXPECT_GE(cpu, 0);
+    EXPECT_LT(cpu, number_of_cores);
+  }
+}
+
+TEST(thread_priority, check_realtime_cpu_affinity_without_isolated_cpus)
+{
+  const auto result = realtime_tools::check_realtime_cpu_affinity({0, 1}, {}, false);
+  EXPECT_TRUE(result.first);
+  EXPECT_TRUE(result.second.empty());
+  EXPECT_TRUE(realtime_tools::check_realtime_cpu_affinity({}, {}, false).first);
+}
+
+TEST(thread_priority, check_realtime_cpu_affinity_with_isolated_cpus)
+{
+  using realtime_tools::check_realtime_cpu_affinity;
+  const std::vector<int> isolated = {2, 3};
+
+  auto result = check_realtime_cpu_affinity({2, 3}, isolated, false);
+  EXPECT_TRUE(result.first);
+  EXPECT_TRUE(result.second.empty());
+
+  result = check_realtime_cpu_affinity({1, 3}, isolated, false);
+  EXPECT_FALSE(result.first);
+  EXPECT_THAT(result.second, ::testing::HasSubstr("non real-time cores [1]"));
+  EXPECT_THAT(result.second, ::testing::HasSubstr("[2, 3]"));
+
+  result = check_realtime_cpu_affinity({}, isolated, false);
+  EXPECT_FALSE(result.first);
+  EXPECT_THAT(result.second, ::testing::HasSubstr("not pinned"));
+
+  result = check_realtime_cpu_affinity({1, 3}, isolated, true);
+  EXPECT_TRUE(result.first);
+  EXPECT_THAT(result.second, ::testing::HasSubstr("NOT guaranteed"));
+}

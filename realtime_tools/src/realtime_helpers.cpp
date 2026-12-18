@@ -40,9 +40,13 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <set>
+#include <sstream>
 
 namespace realtime_tools
 {
@@ -320,6 +324,114 @@ int64_t get_number_of_available_processors()
 #else
   return sysconf(_SC_NPROCESSORS_ONLN);
 #endif
+}
+
+namespace
+{
+std::string join_cpus(const std::vector<int> & cpus)
+{
+  std::string result = "[";
+  for (size_t i = 0; i < cpus.size(); ++i) {
+    result += (i == 0 ? "" : ", ") + std::to_string(cpus[i]);
+  }
+  return result + "]";
+}
+
+bool is_number(const std::string & str)
+{
+  return !str.empty() && str.size() <= 6 &&
+         std::all_of(str.begin(), str.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+}  // namespace
+
+std::vector<int> parse_cpu_list(const std::string & cpu_list)
+{
+  std::set<int> cpus;
+  std::stringstream stream(cpu_list);
+  std::string entry;
+  while (std::getline(stream, entry, ',')) {
+    entry.erase(
+      std::remove_if(entry.begin(), entry.end(), [](unsigned char c) { return std::isspace(c); }),
+      entry.end());
+    const auto dash = entry.find('-');
+    const std::string first = entry.substr(0, dash);
+    const std::string last = dash == std::string::npos ? first : entry.substr(dash + 1);
+    if (!is_number(first) || !is_number(last)) {
+      continue;
+    }
+    const int last_cpu = std::stoi(last);
+    for (int cpu = std::stoi(first); cpu <= last_cpu; ++cpu) {
+      cpus.insert(cpu);
+    }
+  }
+  return std::vector<int>(cpus.begin(), cpus.end());
+}
+
+std::vector<int> get_isolated_cpus()
+{
+#if defined(_WIN32) || defined(__APPLE__)
+  return {};
+#else
+  const std::vector<std::string> sources = {
+    "/sys/devices/system/cpu/isolated", "/sys/devices/system/cpu/nohz_full",
+    "/sys/fs/cgroup/cpuset.cpus.isolated"};
+  const auto number_of_cores = get_number_of_available_processors();
+  std::set<int> cpus;
+  for (const auto & source : sources) {
+    std::ifstream file(source, std::ios::in);
+    std::string content;
+    if (file.is_open() && std::getline(file, content)) {
+      for (const int cpu : parse_cpu_list(content)) {
+        if (cpu < number_of_cores) {
+          cpus.insert(cpu);
+        }
+      }
+    }
+  }
+  return std::vector<int>(cpus.begin(), cpus.end());
+#endif
+}
+
+std::pair<bool, std::string> check_realtime_cpu_affinity(
+  const std::vector<int> & cores, const std::vector<int> & isolated_cores,
+  bool allow_non_realtime_cores)
+{
+  if (isolated_cores.empty()) {
+    return {true, ""};
+  }
+  std::string problem;
+  if (cores.empty()) {
+    problem = "The thread is not pinned to any core";
+  } else {
+    std::vector<int> non_isolated;
+    for (const int core : cores) {
+      if (std::find(isolated_cores.begin(), isolated_cores.end(), core) == isolated_cores.end()) {
+        non_isolated.push_back(core);
+      }
+    }
+    if (non_isolated.empty()) {
+      return {true, ""};
+    }
+    problem = "The CPU affinity uses the non real-time cores " + join_cpus(non_isolated);
+  }
+  problem += ". The real-time cores of this system are " + join_cpus(isolated_cores) + ".";
+  if (allow_non_realtime_cores) {
+    const std::string line(80, '!');
+    return {
+      true, "\n" + line + "\n" + problem +
+              "\nThis is allowed by 'allow_non_realtime_cores', but real-time behavior is NOT "
+              "guaranteed!\n" +
+              line};
+  }
+  return {
+    false, problem +
+             " Use only these cores in 'cpu_affinity', or set 'allow_non_realtime_cores' to true."};
+}
+
+std::pair<bool, std::string> check_realtime_cpu_affinity(
+  const std::vector<int> & cores, bool allow_non_realtime_cores)
+{
+  return check_realtime_cpu_affinity(cores, get_isolated_cpus(), allow_non_realtime_cores);
 }
 
 }  // namespace realtime_tools

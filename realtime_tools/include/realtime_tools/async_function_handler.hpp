@@ -118,7 +118,10 @@ private:
  * example in a hardware read().
  * @param thread_priority Priority of the async worker thread. Should be between 0 and 99.
  * @param cpu_affinity_cores CPU cores to which the async worker thread should be pinned.
- * If empty, the thread will not be pinned to any CPU core.
+ * If empty, the thread is pinned to the reserved real-time cores of the system (see
+ * get_isolated_cpus()). If the system has no reserved cores, the thread is not pinned.
+ * @param allow_non_realtime_cores If false and the system has reserved real-time cores,
+ * cpu_affinity_cores must use only these cores. Otherwise init() throws.
  * @param scheduling_policy Scheduling policy for the async worker thread. Can be either
  * SYNCHRONIZED, DETACHED, or SELF_PACED.
  * @param exec_rate Execution rate of the async worker thread in Hz. Only used if the
@@ -186,7 +189,7 @@ struct AsyncFunctionHandlerParams
    * The node should have the following parameters:
    * - thread_priority (int): Priority of the async worker thread. Default is 50.
    * - cpu_affinity (int[]): CPU cores to which the async worker thread should be pinned.
-   *   Default is empty, which means the thread will not be pinned to any CPU core.
+   *   Default is empty, which means the reserved real-time cores of the system.
    * - scheduling_policy (string): Scheduling policy for the async worker thread. Can be either
    *   "synchronized", "detached", or "self_paced". Default is "synchronized".
    * - execution_rate (int): Execution rate of the async worker thread in Hz.
@@ -241,6 +244,7 @@ struct AsyncFunctionHandlerParams
 
   int thread_priority = 50;
   std::vector<int> cpu_affinity_cores = {};
+  bool allow_non_realtime_cores = false;
   AsyncSchedulingPolicy scheduling_policy = AsyncSchedulingPolicy::SYNCHRONIZED;
   unsigned int exec_rate = 0u;
   rclcpp::Clock::SharedPtr clock = nullptr;
@@ -318,9 +322,21 @@ public:
     const AsyncFunctionHandlerParams & params)
   {
     params.validate();
-    init(callback, params.trigger_predicate, params.thread_priority);
-    params_ = params;
-    pause_thread_ = params.wait_until_initial_trigger;
+    const auto isolated_cores = realtime_tools::get_isolated_cpus();
+    AsyncFunctionHandlerParams new_params = params;
+    if (new_params.cpu_affinity_cores.empty()) {
+      new_params.cpu_affinity_cores = isolated_cores;
+    }
+    const auto cpu_check = realtime_tools::check_realtime_cpu_affinity(
+      new_params.cpu_affinity_cores, isolated_cores, new_params.allow_non_realtime_cores);
+    if (!cpu_check.first) {
+      throw std::runtime_error("AsyncFunctionHandler: " + cpu_check.second);
+    }
+    RCLCPP_WARN_EXPRESSION(
+      new_params.logger, !cpu_check.second.empty(), "%s", cpu_check.second.c_str());
+    init(callback, new_params.trigger_predicate, new_params.thread_priority);
+    params_ = new_params;
+    pause_thread_ = params_.wait_until_initial_trigger;
   }
 
   /// Triggers the async callback method cycle
