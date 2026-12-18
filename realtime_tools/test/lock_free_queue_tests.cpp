@@ -14,7 +14,9 @@
 
 #include <gmock/gmock.h>
 #include <memory>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include <realtime_tools/lock_free_pooled_queue.hpp>
 #include <realtime_tools/lock_free_queue.hpp>
@@ -682,4 +684,95 @@ TEST(LockFreePooledSPSCQueue, explicit_template_argument_does_not_bypass_nothrow
   static_assert(!can_push_rvalue_as<Queue, ThrowingMove, int>::value);
   static_assert(!can_pop_as<Queue, ThrowingMove, int>::value);
   SUCCEED();
+}
+
+TEST(LockFreePooledSPSCQueue, dynamic_capacity_push_pop_and_recycling)
+{
+  LockFreePooledSPSCQueue<std::unique_ptr<int>> queue(3);
+  EXPECT_EQ(3u, queue.capacity());
+  EXPECT_TRUE(queue.empty());
+  EXPECT_EQ(0u, queue.size());
+  EXPECT_EQ(3u, queue.write_available());
+
+  for (int round = 0; round < 3; ++round) {
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_TRUE(queue.push(std::make_unique<int>(10 * round + i)));
+      EXPECT_EQ(static_cast<std::size_t>(i + 1), queue.size());
+      EXPECT_EQ(static_cast<std::size_t>(2 - i), queue.write_available());
+    }
+    EXPECT_FALSE(queue.push(std::make_unique<int>(99))) << "Pool should be exhausted";
+    for (int i = 0; i < 3; ++i) {
+      std::unique_ptr<int> out;
+      ASSERT_TRUE(queue.pop(out));
+      ASSERT_NE(nullptr, out);
+      EXPECT_EQ(10 * round + i, *out) << "FIFO order must be kept";
+    }
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(3u, queue.write_available());
+  }
+}
+
+TEST(LockFreePooledSPSCQueue, dynamic_capacity_zero_throws)
+{
+  EXPECT_THROW((LockFreePooledSPSCQueue<int>(0)), std::invalid_argument);
+  EXPECT_THROW((LockFreePooledSPSCQueue<int>(0, 42)), std::invalid_argument);
+}
+
+TEST(LockFreePooledSPSCQueue, initial_value_preallocates_all_slots)
+{
+  std::vector<double> prototype(16, 1.5);
+
+  LockFreePooledSPSCQueue<std::vector<double>, 3> static_queue(prototype);
+  EXPECT_EQ(3u, static_queue.capacity());
+  for (std::size_t i = 0; i < 3; ++i) {
+    ASSERT_TRUE(static_queue.produce([i](std::vector<double> & slot) {
+      EXPECT_EQ(16u, slot.size());
+      EXPECT_GE(slot.capacity(), 16u);
+      slot[0] = static_cast<double>(i);
+    }));
+  }
+  for (std::size_t i = 0; i < 3; ++i) {
+    ASSERT_TRUE(static_queue.consume([i](std::vector<double> & slot) {
+      EXPECT_DOUBLE_EQ(static_cast<double>(i), slot[0]);
+      EXPECT_DOUBLE_EQ(1.5, slot[15]);
+    }));
+  }
+
+  LockFreePooledSPSCQueue<std::vector<double>> dynamic_queue(4, prototype);
+  EXPECT_EQ(4u, dynamic_queue.capacity());
+  for (std::size_t i = 0; i < 4; ++i) {
+    ASSERT_TRUE(dynamic_queue.produce([i](std::vector<double> & slot) {
+      EXPECT_EQ(16u, slot.size());
+      EXPECT_GE(slot.capacity(), 16u);
+      slot[0] = static_cast<double>(i + 10);
+    }));
+  }
+  for (std::size_t i = 0; i < 4; ++i) {
+    ASSERT_TRUE(dynamic_queue.consume([i](std::vector<double> & slot) {
+      EXPECT_DOUBLE_EQ(static_cast<double>(i + 10), slot[0]);
+      EXPECT_DOUBLE_EQ(1.5, slot[15]);
+    }));
+  }
+}
+
+TEST(LockFreePooledSPSCQueue, dynamic_capacity_producer_and_consumer_threads)
+{
+  LockFreePooledSPSCQueue<std::unique_ptr<int>> queue(8);
+  constexpr int count = 100000;
+  std::thread producer([&]() {
+    for (int i = 0; i < count; ++i) {
+      while (!queue.push(std::make_unique<int>(i))) {
+        std::this_thread::yield();
+      }
+    }
+  });
+  int expected = 0;
+  while (expected < count) {
+    std::unique_ptr<int> out;
+    if (queue.pop(out)) {
+      EXPECT_EQ(expected, *out) << "FIFO order must be kept";
+      ++expected;
+    }
+  }
+  producer.join();
 }
