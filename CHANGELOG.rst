@@ -2,8 +2,8 @@
 Changelog for package realtime_tools
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.15.2 (2026-12-20)
+-------------------
 * Fix flaky AsyncFunctionHandler timing tests (backport `#660 <https://github.com/ros-controls/realtime_tools/issues/660>`_) (`#665 <https://github.com/ros-controls/realtime_tools/issues/665>`_)
 * Include the std headers used by the best-effort box test (humble) (`#662 <https://github.com/ros-controls/realtime_tools/issues/662>`_)
 * Skip priority mutex types in best-effort box test on Windows (humble) (`#661 <https://github.com/ros-controls/realtime_tools/issues/661>`_)
