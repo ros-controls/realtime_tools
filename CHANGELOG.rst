@@ -2,6 +2,14 @@
 Changelog for package realtime_tools
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Fix flaky AsyncFunctionHandler timing tests (backport `#660 <https://github.com/ros-controls/realtime_tools/issues/660>`_) (`#665 <https://github.com/ros-controls/realtime_tools/issues/665>`_)
+* Include the std headers used by the best-effort box test (humble) (`#662 <https://github.com/ros-controls/realtime_tools/issues/662>`_)
+* Skip priority mutex types in best-effort box test on Windows (humble) (`#661 <https://github.com/ros-controls/realtime_tools/issues/661>`_)
+* Fix macOS compatibility issues in realtime_tools package (backport `#370 <https://github.com/ros-controls/realtime_tools/issues/370>`_) (`#658 <https://github.com/ros-controls/realtime_tools/issues/658>`_)
+* Contributors: Christoph Fröhlich, mergify[bot]
+
 2.15.1 (2026-09-03)
 -------------------
 * package.xml: correct license to a valid SPDX (backport `#552 <https://github.com/ros-controls/realtime_tools/issues/552>`_) (`#553 <https://github.com/ros-controls/realtime_tools/issues/553>`_)
