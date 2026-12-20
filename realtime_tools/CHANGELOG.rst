@@ -2,8 +2,8 @@
 Changelog for package realtime_tools
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.15.1 (2026-12-20)
+-------------------
 * Move user docs into the package doc folder (backport `#674 <https://github.com/ros-controls/realtime_tools/issues/674>`_) (`#675 <https://github.com/ros-controls/realtime_tools/issues/675>`_)
 * Add wait-free RealtimeTripleBuffer for latest-value exchange (backport `#616 <https://github.com/ros-controls/realtime_tools/issues/616>`_) (`#669 <https://github.com/ros-controls/realtime_tools/issues/669>`_)
 * Fix flaky AsyncFunctionHandler timing tests (backport `#660 <https://github.com/ros-controls/realtime_tools/issues/660>`_) (`#666 <https://github.com/ros-controls/realtime_tools/issues/666>`_)
