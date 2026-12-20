@@ -2,6 +2,14 @@
 Changelog for package realtime_tools
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Move user docs into the package doc folder (backport `#674 <https://github.com/ros-controls/realtime_tools/issues/674>`_) (`#675 <https://github.com/ros-controls/realtime_tools/issues/675>`_)
+* Add wait-free RealtimeTripleBuffer for latest-value exchange (backport `#616 <https://github.com/ros-controls/realtime_tools/issues/616>`_) (`#669 <https://github.com/ros-controls/realtime_tools/issues/669>`_)
+* Fix flaky AsyncFunctionHandler timing tests (backport `#660 <https://github.com/ros-controls/realtime_tools/issues/660>`_) (`#666 <https://github.com/ros-controls/realtime_tools/issues/666>`_)
+* Fix missed-trigger tolerance in AsyncFunctionHandler test message (backport `#641 <https://github.com/ros-controls/realtime_tools/issues/641>`_) (`#642 <https://github.com/ros-controls/realtime_tools/issues/642>`_)
+* Contributors: mergify[bot]
+
 3.15.0 (2026-11-18)
 -------------------
 * Relax counter tolerance in flaky detached scheduling policy test (backport `#633 <https://github.com/ros-controls/realtime_tools/issues/633>`_) (`#634 <https://github.com/ros-controls/realtime_tools/issues/634>`_)
