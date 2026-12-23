@@ -185,7 +185,8 @@ std::pair<bool, std::string> set_thread_affinity(
       msg = "Thread affinity set successfully!";
       return true;
     }
-    switch (errno) {
+    // pthread_setaffinity_np returns the error number directly.
+    switch (result) {
       case EFAULT:
         msg = "Call of sched_setaffinity with invalid cpuset!";
         break;
@@ -199,7 +200,7 @@ std::pair<bool, std::string> set_thread_affinity(
         msg = "Call of sched_setaffinity with insufficient privileges!";
         break;
       default:
-        msg = "Unknown error code: " + std::string(strerror(errno));
+        msg = "Unknown error code: " + std::string(strerror(result));
     }
     return false;
   };
