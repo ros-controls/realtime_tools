@@ -261,3 +261,58 @@ TEST(RealtimePublisherWaitFreeTests, rt_can_try_publish)
 
   rclcpp::shutdown();
 }
+
+// Message whose copy assignment throws on request, to simulate an allocation failure.
+struct ThrowingCopyMsg
+{
+  bool throw_on_copy = false;
+
+  ThrowingCopyMsg() = default;
+  ThrowingCopyMsg(const ThrowingCopyMsg &) = default;
+  ThrowingCopyMsg & operator=(const ThrowingCopyMsg & other)
+  {
+    if (other.throw_on_copy) {
+      throw std::runtime_error("copy failed");
+    }
+    throw_on_copy = other.throw_on_copy;
+    return *this;
+  }
+};
+
+class ThrowingCopyMockPublisher
+{
+public:
+  MOCK_METHOD(void, publish, (const ThrowingCopyMsg & msg));
+};
+
+TEST(RealtimePublisherWaitFreeTests, ThrowingCopyDoesNotLeakSlots)
+{
+  auto mock_publisher_ptr = std::make_shared<ThrowingCopyMockPublisher>();
+
+  std::mutex mtx;
+  std::condition_variable test_cv;
+  bool published = false;
+  EXPECT_CALL(*mock_publisher_ptr, publish(testing::_))
+    .Times(1)
+    .WillOnce(testing::InvokeWithoutArgs([&]() {
+      std::lock_guard<std::mutex> lock(mtx);
+      published = true;
+      test_cv.notify_one();
+    }));
+
+  realtime_tools::detail::RealtimePublisherImpl<ThrowingCopyMsg, 1, ThrowingCopyMockPublisher>
+    rt_pub(mock_publisher_ptr);
+
+  // More failed copies than slots, so leaked slots would exhaust the publisher.
+  ThrowingCopyMsg bad;
+  bad.throw_on_copy = true;
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_THROW(rt_pub.try_publish(bad), std::runtime_error);
+    EXPECT_TRUE(rt_pub.can_publish());
+  }
+
+  ASSERT_TRUE(rt_pub.try_publish(ThrowingCopyMsg{}));
+  std::unique_lock<std::mutex> lock(mtx);
+  EXPECT_TRUE(
+    test_cv.wait_for(lock, std::chrono::seconds(5), [&published]() { return published; }));
+}

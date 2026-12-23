@@ -48,6 +48,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -75,8 +76,8 @@ class RealtimePublisherImpl
 
 public:
   /// Provide various typedefs to resemble the rclcpp::Publisher type
-  using PublisherType = rclcpp::Publisher<MessageT>;
-  using PublisherSharedPtr = typename rclcpp::Publisher<MessageT>::SharedPtr;
+  using PublisherType = PublisherT;
+  using PublisherSharedPtr = std::shared_ptr<PublisherT>;
 
   using PublishedType = typename rclcpp::TypeAdapter<MessageT>::custom_type;
   using ROSMessageType = typename rclcpp::TypeAdapter<MessageT>::ros_message_type;
@@ -141,7 +142,7 @@ public:
   bool can_publish() const
   {
     if constexpr (kWaitFreeMode) {
-      return !queue_.available_slots.empty();
+      return queue_.reserved_slot.has_value() || !queue_.available_slots.empty();
     } else {
       std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
       return can_publish(lock);
@@ -157,6 +158,7 @@ public:
    * In wait-free mode, it copies the message into a free slot without locks or syscalls, and fails
    * if all slots are taken. It is wait-free only while that copy does not allocate, i.e. once the
    * slot has held a message at least this large (see the docs). Only call it from one thread.
+   * If the copy throws, the exception propagates and the slot is reused by the next call.
    *
    * \param [in] msg The message to publish
    * \return true if the message was successfully published, false otherwise
@@ -165,10 +167,19 @@ public:
   {
     if constexpr (kWaitFreeMode) {
       std::size_t slot;
-      if (!queue_.available_slots.pop(slot)) {
+      if (queue_.reserved_slot) {
+        slot = *queue_.reserved_slot;
+        queue_.reserved_slot.reset();
+      } else if (!queue_.available_slots.pop(slot)) {
         return false;
       }
-      queue_.msg_buffer[slot] = msg;
+      try {
+        queue_.msg_buffer[slot] = msg;
+      } catch (...) {
+        // This thread only pops available_slots, so keep the slot here instead of leaking it.
+        queue_.reserved_slot = slot;
+        throw;
+      }
       return queue_.pending_slots.push(slot);
     } else {
       std::unique_lock<std::mutex> lock(msg_mutex_, std::try_to_lock);
@@ -341,6 +352,8 @@ private:
     LockFreeSPSCQueue<std::size_t, kNumSlots> pending_slots;
     /// Set before the publishing thread starts and not changed afterwards
     std::chrono::nanoseconds sleep_poll_duration{kDefaultSleepPollDuration};
+    /// Slot whose copy threw, kept for the next try_publish(); only used by the realtime thread
+    std::optional<std::size_t> reserved_slot;
   };
   struct NoQueueState
   {

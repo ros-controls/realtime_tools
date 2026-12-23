@@ -74,7 +74,6 @@ if(BUILD_TESTING)
   find_package(rclcpp_lifecycle REQUIRED)
   find_package(test_msgs REQUIRED)
   find_package(fmt REQUIRED)
-  find_package(benchmark REQUIRED)
 
   ament_add_gmock(thread_priority_tests test/thread_priority_tests.cpp)
   target_link_libraries(thread_priority_tests thread_priority)
@@ -125,6 +124,7 @@ if(BUILD_TESTING)
     target_link_libraries(realtime_mutex_tests realtime_tools)
 
     # Uses POSIX thread scheduling APIs, and benchmark::AddCustomContext/Shutdown from 1.5.5.
+    find_package(benchmark REQUIRED)
     if(benchmark_VERSION VERSION_GREATER_EQUAL 1.5.5)
       add_executable(realtime_publishers_benchmark benchmark/realtime_publishers_benchmark.cpp)
       target_link_libraries(realtime_publishers_benchmark
