@@ -38,6 +38,14 @@
 
 #include "../src/affinity_message.hpp"
 
+TEST(thread_priority, affinity_message_describes_known_errors)
+{
+  using realtime_tools::detail::affinity_message;
+  EXPECT_THAT(affinity_message(EFAULT), testing::HasSubstr("invalid cpuset"));
+  EXPECT_THAT(affinity_message(ESRCH), testing::HasSubstr("invalid or not found"));
+  EXPECT_THAT(affinity_message(EPERM), testing::HasSubstr("insufficient privileges"));
+}
+
 TEST(thread_priority, affinity_message_uses_pthread_result)
 {
   const int saved_errno = errno;
