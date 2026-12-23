@@ -29,9 +29,27 @@
 // Author: Lennart Nachtigall
 
 #include <gmock/gmock.h>
+#include <cerrno>
+#include <cstring>
+#include <string>
 #include <thread>
 
 #include <realtime_tools/realtime_helpers.hpp>
+
+#include "../src/affinity_message.hpp"
+
+TEST(thread_priority, affinity_message_uses_pthread_result)
+{
+  const int saved_errno = errno;
+  errno = EPERM;
+  const auto invalid = realtime_tools::detail::affinity_message(EINVAL);
+  errno = 0;
+  const auto fallback = realtime_tools::detail::affinity_message(EIO);
+  errno = saved_errno;
+
+  EXPECT_THAT(invalid, testing::HasSubstr("invalid cpu core"));
+  EXPECT_THAT(fallback, testing::HasSubstr(std::strerror(EIO)));
+}
 
 TEST(thread_priority, get_core_count)
 {
