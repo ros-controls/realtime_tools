@@ -44,6 +44,8 @@
 #include <fstream>
 #include <iostream>
 
+#include "affinity_message.hpp"
+
 namespace realtime_tools
 {
 bool has_realtime_kernel()
@@ -180,29 +182,6 @@ std::pair<bool, std::string> set_thread_affinity(
   message = "Thread affinity is not supported on Windows or macOS.";
   return std::make_pair(false, message);
 #else
-  auto set_affinity_result_message = [](int result, std::string & msg) -> bool {
-    if (result == 0) {
-      msg = "Thread affinity set successfully!";
-      return true;
-    }
-    switch (errno) {
-      case EFAULT:
-        msg = "Call of sched_setaffinity with invalid cpuset!";
-        break;
-      case EINVAL:
-        msg = "Call of sched_setaffinity with an invalid cpu core!";
-        break;
-      case ESRCH:
-        msg = "Call of sched_setaffinity with a thread id/process id that is invalid or not found!";
-        break;
-      case EPERM:
-        msg = "Call of sched_setaffinity with insufficient privileges!";
-        break;
-      default:
-        msg = "Unknown error code: " + std::string(strerror(errno));
-    }
-    return false;
-  };
   // Allow attaching the thread/process to a certain cpu core
   cpu_set_t cpuset;
   CPU_ZERO(&cpuset);
@@ -226,10 +205,8 @@ std::pair<bool, std::string> set_thread_affinity(
   }
 
   if (valid_cpu_set) {
-    // And actually tell the schedular to set the affinity of the thread of respective pid
-    const auto result = set_affinity_result_message(
-      pthread_setaffinity_np(thread, sizeof(cpu_set_t), &cpuset), message);
-    return std::make_pair(result, message);
+    const int result = pthread_setaffinity_np(thread, sizeof(cpu_set_t), &cpuset);
+    return {result == 0, detail::affinity_message(result)};
   }
   // create a string from the core numbers
   std::string core_numbers;
