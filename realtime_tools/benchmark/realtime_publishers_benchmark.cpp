@@ -226,7 +226,13 @@ void run_fixed_rate(
 {
   const auto rate_hz = state.range(0);
   const auto period = std::chrono::nanoseconds(1'000'000'000 / rate_hz);
-  const auto num_msgs = static_cast<std::size_t>(messages_per_run(rate_hz));
+  // Warm-up runs (--benchmark_min_warmup_time) ignore Iterations() and grow the count each round.
+  // Skipping ends the warm-up; its results are not reported.
+  if (state.max_iterations != messages_per_run(rate_hz)) {
+    state.SkipWithError("Only the fixed Iterations() count is supported; warm-up stopped");
+    return;
+  }
+  const auto num_msgs = static_cast<std::size_t>(state.max_iterations);
 
   auto pub = std::make_shared<BenchmarkPublisher<Msg>>(num_msgs);
   std::vector<int64_t> pushed_ns(num_msgs, -1);
