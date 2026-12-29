@@ -53,7 +53,9 @@ that is meant for the RT side:
 
 - No allocation, container resizing, string building or throwing.
 - No blocking: long-held mutexes, service calls, I/O, sleeps, yield loops.
-- No unthrottled or `RCLCPP_*_STREAM` logging; use `RCLCPP_*_THROTTLE`.
+- No logging, not even `RCLCPP_*_THROTTLE`: throttling makes it rarer, but each call can
+  still allocate, block and do I/O. Report through the return value and let the caller
+  decide.
 - Say in the doc comment which functions are RT-safe, and from which side to call them.
   Keep the guide in `doc/index.rst` in line with the code.
 
