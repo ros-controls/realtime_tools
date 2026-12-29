@@ -47,7 +47,7 @@ struct StringCallback
   StringMsg msg_;
   std::mutex mtx_;
 
-  void callback(const StringMsg::SharedPtr msg)
+  void callback(const StringMsg::ConstSharedPtr msg)
   {
     std::unique_lock<std::mutex> lock(mtx_);
     msg_ = *msg;
