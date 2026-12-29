@@ -54,6 +54,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "rclcpp/clock.hpp"
 #include "rclcpp/create_publisher.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/publisher.hpp"
@@ -318,6 +319,8 @@ private:
   {
     is_running_ = true;
     turn_.store(State::REALTIME, std::memory_order_release);
+    // Wall clock keeps error throttling independent of sim time.
+    rclcpp::Clock system_clock(RCL_SYSTEM_TIME);
 
     std::size_t slot;
     while (keep_running_) {
@@ -329,8 +332,9 @@ private:
       try {
         publisher_->publish(queue_.msg_buffer[slot]);
       } catch (const std::exception & e) {
-        RCLCPP_ERROR(
-          rclcpp::get_logger("realtime_tools"), "Failed to publish message: %s", e.what());
+        RCLCPP_ERROR_THROTTLE(
+          rclcpp::get_logger("realtime_tools"), system_clock, 1000, "Failed to publish message: %s",
+          e.what());
       }
       // Cannot fail: the queue holds every slot.
       static_cast<void>(queue_.available_slots.push(slot));
