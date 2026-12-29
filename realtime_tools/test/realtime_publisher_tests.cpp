@@ -170,9 +170,28 @@ TEST(RealtimePublisherWaitFreeTests, PublishRecyclesSlots)
     ASSERT_TRUE(rt_pub.try_publish(msg));
     // The predicate handles a publish that happens before we start waiting.
     std::unique_lock<std::mutex> lock(mtx);
-    publish_cv.wait(lock, [&publish_count, i]() { return publish_count > i; });
+    ASSERT_TRUE(publish_cv.wait_for(
+      lock, std::chrono::seconds(5), [&publish_count, i]() { return publish_count > i; }));
   }
 }
+
+// Sets release and notifies on destruction, so a publish callback blocked on it always returns
+// and the publisher's destructor can join its thread, even after a failed assertion.
+struct ReleaseGuard
+{
+  std::mutex & mtx_;
+  std::condition_variable & cv_;
+  bool & release_;
+
+  ~ReleaseGuard()
+  {
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      release_ = true;
+    }
+    cv_.notify_all();
+  }
+};
 
 TEST(RealtimePublisherWaitFreeTests, FullQueueRejectsMessages)
 {
@@ -196,10 +215,13 @@ TEST(RealtimePublisherWaitFreeTests, FullQueueRejectsMessages)
 
   {
     WaitFreePublisher<kCapacity> rt_pub(mock_publisher_ptr);
+    // Declared after rt_pub so it is destroyed first.
+    const ReleaseGuard release_guard{mtx, cv, release};
     ASSERT_TRUE(rt_pub.try_publish(msg));
     {
       std::unique_lock<std::mutex> lock(mtx);
-      cv.wait(lock, [&publishing]() { return publishing; });
+      ASSERT_TRUE(
+        cv.wait_for(lock, std::chrono::seconds(5), [&publishing]() { return publishing; }));
     }
     for (std::size_t i = 0; i < kCapacity; ++i) {
       ASSERT_TRUE(rt_pub.can_publish());
@@ -210,11 +232,6 @@ TEST(RealtimePublisherWaitFreeTests, FullQueueRejectsMessages)
 
     // Messages still queued after stop() are discarded, so publish is only called once.
     rt_pub.stop();
-    {
-      std::lock_guard<std::mutex> lock(mtx);
-      release = true;
-    }
-    cv.notify_all();
   }
 }
 
