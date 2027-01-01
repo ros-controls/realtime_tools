@@ -12,6 +12,12 @@ AsyncFunctionHandler
 LockFreeQueue
 *******************************
 * Added ``LockFreePooledSPSCQueue`` for large or move-only types, backed by a preallocated pool (`#606 <https://github.com/ros-controls/realtime_tools/pull/606>`__, `#615 <https://github.com/ros-controls/realtime_tools/pull/615>`__).
+* Extended ``LockFreePooledSPSCQueue`` with runtime capacity (``Capacity = 0`` default), optional ``initial_value`` slot preallocation, ``capacity()``, ``size()``, and ``write_available()``.
+
+RealtimePublisher
+*******************************
+* Backed ``RealtimePublisher`` with ``LockFreePooledSPSCQueue`` with configurable ``queue_size`` (defaulting to ``1``), optional ``initial_msg`` slot preallocation, and an in-place ``try_publish(Fill &&)`` overload. Remaining queued messages are discarded on ``stop()`` or destruction.
+* Deprecated ``RealtimePublisher::get_mutex()`` since locking it no longer synchronizes publishing with the lock-free queue.
 
 RealtimeTripleBuffer
 *******************************
