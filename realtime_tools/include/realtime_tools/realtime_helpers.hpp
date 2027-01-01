@@ -156,6 +156,44 @@ std::pair<bool, std::string> set_current_thread_name(const std::string & name);
 */
 int64_t get_number_of_available_processors();
 
+/**
+ * Parse a Linux CPU list, for example "0-3,8,10-11".
+ * Invalid entries are ignored.
+ * \param[in] cpu_list the CPU list string
+ * \returns the sorted list of CPU ids without duplicates
+*/
+std::vector<int> parse_cpu_list(const std::string & cpu_list);
+
+/**
+ * Get the CPU cores that the system reserves for real-time work.
+ * These are the union of the cores in /sys/devices/system/cpu/isolated (isolcpus),
+ * /sys/devices/system/cpu/nohz_full (nohz_full) and /sys/fs/cgroup/cpuset.cpus.isolated
+ * (cgroup v2 isolated partitions). Cores that are not online are ignored.
+ * \returns the sorted list of reserved CPU ids. Empty if there are none or on Windows and macOS.
+*/
+std::vector<int> get_isolated_cpus();
+
+/**
+ * Check if a CPU affinity uses only the reserved real-time cores.
+ * \param[in] cores the CPU cores of the thread. Empty means that the thread is not pinned.
+ * \param[in] isolated_cores the reserved real-time cores, see get_isolated_cpus().
+ * \param[in] allow_non_realtime_cores if true, cores that are not reserved are allowed.
+ * \returns a pair of a boolean and a message.
+ * The boolean is false if the affinity uses cores that are not reserved and they are not allowed.
+ * The message is empty if the affinity uses only reserved cores or if no cores are reserved.
+ * Otherwise it describes the error or, if allowed, the warning.
+*/
+std::pair<bool, std::string> check_realtime_cpu_affinity(
+  const std::vector<int> & cores, const std::vector<int> & isolated_cores,
+  bool allow_non_realtime_cores);
+
+/**
+ * Check if a CPU affinity uses only the reserved real-time cores of this system.
+ * Same as check_realtime_cpu_affinity(cores, get_isolated_cpus(), allow_non_realtime_cores).
+*/
+std::pair<bool, std::string> check_realtime_cpu_affinity(
+  const std::vector<int> & cores, bool allow_non_realtime_cores);
+
 }  // namespace realtime_tools
 
 #endif  // REALTIME_TOOLS__REALTIME_HELPERS_HPP_
